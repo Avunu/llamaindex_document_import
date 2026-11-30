@@ -6,6 +6,8 @@ The save test writes the Single, and the test transaction rolls that write back.
 transaction DocType use ERPNext as a fixture, and they skip when ERPNext is not installed. The entity match tests use
 Note and ToDo, which are core Frappe DocTypes, so they run without ERPNext."""
 
+from typing import cast
+
 import frappe
 from frappe.tests import IntegrationTestCase
 
@@ -188,6 +190,17 @@ class TestLlamaEntityMatchValidate(IntegrationTestCase):
 
 
 class TestLlamaIndexSettingsSave(IntegrationTestCase):
+	def _make_inbox(self) -> str:
+		suffix = frappe.generate_hash(length=8)
+		account = frappe.get_doc(
+			{
+				"doctype": "Email Account",
+				"email_account_name": f"Llama Settings Inbox {suffix}",
+				"email_id": f"llama-settings-{suffix}@example.com",
+			}
+		).insert(ignore_permissions=True)
+		return cast(str, account.name)
+
 	def test_entity_match_for_note_saves_without_erpnext(self):
 		settings = frappe.get_single("LlamaIndex Settings")
 		# The Single is shared, and an earlier test can leave a rule on it. A save validates every row, so start with none.
@@ -202,14 +215,3 @@ class TestLlamaIndexSettingsSave(IntegrationTestCase):
 
 		saved = frappe.get_single("LlamaIndex Settings")
 		self.assertEqual([row.link_doctype for row in saved.entity_matches], ["Note"])
-
-	def _make_inbox(self) -> str:
-		suffix = frappe.generate_hash(length=8)
-		account = frappe.get_doc(
-			{
-				"doctype": "Email Account",
-				"email_account_name": f"Llama Settings Inbox {suffix}",
-				"email_id": f"llama-settings-{suffix}@example.com",
-			}
-		).insert(ignore_permissions=True)
-		return account.name

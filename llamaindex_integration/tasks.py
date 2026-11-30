@@ -15,26 +15,31 @@ The locks are what make the duplicate checks hold across jobs. Service functions
 """
 
 import json
-import os
-import re
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
-from typing import Any
+from typing import Any, cast
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.file import File
 from frappe.utils import add_to_date, get_datetime, now_datetime
 from frappe.utils.background_jobs import is_job_enqueued
+from llamaindex_edi import client as llama_client
+from llamaindex_edi.files import is_small_image
+from llamaindex_edi.pipeline import classify_transaction_id, sanitize_traceback
+from llamaindex_edi.values import parse_duplicate_key_fields, requested_only, schema_values
 
+from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+	LlamaDocumentLog,
+)
 from llamaindex_integration.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
 	get_settings,
 )
 from llamaindex_integration.services import (
 	document_creator,
 	entity_resolver,
-	llama_client,
 	locks,
 	schema_builder,
 )
@@ -43,6 +48,9 @@ from llamaindex_integration.services.entity_resolver import Resolution
 LOG_DOCTYPE = "Llama Document Log"
 JOB_PATH = "llamaindex_integration.tasks.process_document_log"
 JOB_TIMEOUT_S = 1500
+# How long one job waits for each LlamaCloud job. Together they stay under JOB_TIMEOUT_S. A remote job still
+# running at its limit is a transient failure, and the retry waits for the same job again.
+CLASSIFY_TIMEOUT_S = 300
 EXTRACT_TIMEOUT_S = 900
 SAVEPOINT = "llama_doc_creation"
 CREATE_LOCK_PREFIX = "llama-create:"
@@ -53,9 +61,6 @@ LOCK_TTL_S = JOB_TIMEOUT_S
 # Logs in these states can hold the document that a new log for the same file must not duplicate.
 FILE_DUPLICATE_STATUSES = ("Completed", "Needs Review")
 MAX_AUTO_RETRIES = 1
-TRACEBACK_LIMIT = 8 * 1024
-INLINE_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "gif")
-INLINE_IMAGE_MAX_BYTES = 15 * 1024
 # A live job is killed at JOB_TIMEOUT_S, so a log that has not changed for twice that is not being worked on.
 STALE_AFTER_S = 2 * JOB_TIMEOUT_S
 IN_PROGRESS_STATUSES = ("Queued", "Classifying", "Extracting", "Resolving Entities")
@@ -65,10 +70,6 @@ DISABLED_MESSAGE = "LlamaIndex Settings is disabled. Enable it, then retry."
 NO_API_KEY_MESSAGE = "The LlamaCloud API key is not set in LlamaIndex Settings."
 NO_RULES_MESSAGE = "No Llama DocType Rule is configured in LlamaIndex Settings."
 
-_URL_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
-_SECRET_PATTERN = re.compile(r"(?i)(bearer\s+|api[_-]?key[\"']?\s*[:=]\s*[\"']?)\S+")
-_INLINE_PAYLOAD_PATTERN = re.compile(r"[{\[]\s*[\"']")
-_JSON_MEMBER_PATTERN = re.compile(r"^\s*[\"'][^\"']*[\"']\s*:")
 # Keys that only the ExtractRun envelope carries. Logs written before run.data was stored hold the envelope.
 _ENVELOPE_KEY = "data_schema"
 
@@ -78,6 +79,10 @@ class _FailureRecorded(Exception):
 
 	process_document_log treats it as handled. The failure is not recorded again, and nothing is re-raised.
 	"""
+
+
+def _job_id(log_name: str, attempt: int) -> str:
+	return f"llama-log-{log_name}-a{attempt}"
 
 
 def enqueue_processing(log_name: str, attempt: int = 0) -> str:
@@ -102,150 +107,68 @@ def enqueue_processing(log_name: str, attempt: int = 0) -> str:
 	return job_id
 
 
-def _job_id(log_name: str, attempt: int) -> str:
-	return f"llama-log-{log_name}-a{attempt}"
+def _is_live_document(doctype: str, name: str) -> bool:
+	"""True when the document exists and is not cancelled. Only submittable doctypes can be cancelled."""
+	if frappe.get_meta(doctype).is_submittable:
+		docstatus = frappe.db.get_value(doctype, name, "docstatus")
+		return docstatus is not None and docstatus != 2
+	return frappe.db.exists(doctype, name) is not None
 
 
-def process_document_log(log_name: str, attempt: int | None = None) -> None:
-	"""Run the pipeline for one log and write a terminal status.
+def _raise_if_file_duplicate(log: Any) -> None:
+	"""Raise DuplicateDocumentError when another log already created a live document from this file.
 
-	attempt is the retry_count the job was enqueued for. A job whose attempt is no longer the log's
-	retry_count returns without doing anything. None skips that check, for jobs queued without an attempt.
-	Catches everything, logs the exception class and the log name only, and never re-raises, so frappe's
-	execute_job does not re-run the job. Stages that already have output are skipped, so a retry does not
-	bill LlamaCloud twice.
+	The other log must share the content_hash, be Completed or Needs Review, and name a created document that
+	still exists and is not cancelled. It runs under the create lock, so a job that finished first is visible.
 	"""
-	started = time.monotonic()
-	try:
-		_run(log_name, attempt)
-	except (llama_client.LlamaTransientError, locks.LockTimeoutError) as exc:
-		_record_failure(log_name, exc, retry=True, attempt=attempt)
-	except _FailureRecorded:
-		# Stage 5 already recorded and committed the failure while it held the lock.
-		pass
-	except Exception as exc:
-		_record_failure(log_name, exc, retry=False, attempt=attempt)
-	_log(log_name, "finished", elapsed=f"{time.monotonic() - started:.1f}s")
-
-
-def _run(log_name: str, attempt: int | None) -> None:
-	"""Stages 1 to 5. Each checkpoint is committed before the next stage starts."""
-	settings = get_settings()
-	log = frappe.get_doc(LOG_DOCTYPE, log_name)
-	if attempt is not None and (log.retry_count or 0) != attempt:
-		_log(log_name, "guard", outcome="skipped", reason="superseded by a newer attempt")
+	if not log.content_hash:
 		return
-	if log.created_docname:
-		_log(log_name, "guard", outcome="skipped", reason="document already created")
-		return
-	if not settings.enabled:
-		_checkpoint(log, "Failed", error=DISABLED_MESSAGE)
-		return
-	log.error_traceback = None
-	if _is_inline_image(log):
-		_checkpoint(log, "Ignored")
-		return
-	api_key = settings.get_password("llama_cloud_api_key", raise_exception=False)
-	if not api_key:
-		_checkpoint(log, "Failed", error=NO_API_KEY_MESSAGE)
-		return
-
-	if not _classification_is_reusable(log, settings):
-		rules = _classification_rules(settings)
-		if not rules:
-			_checkpoint(log, "Failed", error=NO_RULES_MESSAGE)
-			return
-		_checkpoint(log, "Classifying")
-		previous_doctype = log.detected_doctype
-		result = llama_client.classify(api_key, rules, _source_path(log))
-		if result.doctype != previous_doctype:
-			# Extraction was made for the previous doctype's schema, so it cannot be reused.
-			log.raw_extracted_json = None
-		log.detected_doctype = result.doctype
-		log.classification_confidence = result.confidence
-		log.classification_reasoning = result.reasoning
-		if result.doctype is None or result.confidence < settings.min_classification_confidence:
-			_checkpoint(log, "Needs Review")
-			return
-		# Commit the paid classification now, so a failure later in this run does not bill it again on retry.
-		_checkpoint(log, "Classifying")
-
-	doctype = log.detected_doctype
-	rule = _rule_for(settings, doctype)
-	if rule is None:
-		_checkpoint(log, "Failed", error=f"No Llama DocType Rule for {doctype} in LlamaIndex Settings.")
-		return
-	included_fields = schema_builder.parse_included_fields(rule.included_fields)
-	reconciliation_field = rule.reconciliation_field or None
-	# The properties the target requested. The match keys are added to the schema after this, so they are not in it.
-	requested = schema_builder.target_properties(
-		doctype, included_fields, reconciliation_field=reconciliation_field
+	earlier = frappe.get_all(
+		LOG_DOCTYPE,
+		filters={
+			"content_hash": log.content_hash,
+			"name": ["!=", log.name],
+			"status": ["in", FILE_DUPLICATE_STATUSES],
+			"created_docname": ["is", "set"],
+		},
+		fields=["name", "created_doctype", "created_docname"],
+		order_by="creation asc",
 	)
-	schema = schema_builder.build_json_schema_for_doctype(
-		doctype,
-		included_fields,
-		reconciliation_field=reconciliation_field,
-		match_keys=entity_resolver.match_keys(doctype, settings),
-	)
-	if log.raw_extracted_json:
-		data = _stored_extraction(log.raw_extracted_json)
-	else:
-		_checkpoint(log, "Extracting")
-		result = llama_client.extract(api_key, schema, _source_path(log), max_timeout_s=EXTRACT_TIMEOUT_S)
-		log.raw_extracted_json = result.raw_json
-		# Commit the paid extraction before any later step can fail, so a retry does not bill it again.
-		_checkpoint(log, "Extracting")
-		data = result.data
-	data = _schema_values(data, schema)
-	# Before the checkpoint, because no DB read may happen between that commit and the create lock.
-	_fill_content_hash(log)
-	_checkpoint(log, "Resolving Entities")
-	_create_document(log, doctype, rule, data, settings, attempt, requested)
-
-
-def _create_document(
-	log: Any,
-	doctype: str,
-	rule: Any,
-	data: dict[str, Any],
-	settings: Any,
-	attempt: int | None,
-	requested: dict[str, Any],
-) -> None:
-	"""Stage 5 under the file lock and the create lock for the target doctype.
-
-	The locks are taken before the savepoint opens and released after the final commit, on every path. A job
-	that waits for them, or times out waiting, never opens a transaction, and LockTimeoutError is retried by
-	process_document_log. Two jobs for one file, or two jobs for one doctype, therefore run one after the other,
-	and the second one's duplicate checks see the first one's committed document.
-
-	A failure in the savepoint is recorded as Failed while the lock is still held, so the next job for this
-	doctype cannot start before that status is committed. Then _FailureRecorded tells process_document_log
-	that the failure is handled. The lock itself is not in the try, so a LockTimeoutError still propagates.
-	"""
-	duplicate_key_fields = document_creator.parse_duplicate_key_fields(rule.duplicate_key_fields)
-	default_values = document_creator.parse_default_values(rule.default_values)
-	reconciliation_field = rule.reconciliation_field or None
-	with ExitStack() as held:
-		# The file lock comes first, so jobs for one file run one at a time whatever their doctype. Every job
-		# takes the file lock before any doctype lock, so no job waits for a file lock while holding a doctype lock.
-		if log.content_hash:
-			held.enter_context(locks.create_lock(FILE_LOCK_PREFIX + log.content_hash, ttl_s=LOCK_TTL_S))
-		held.enter_context(locks.create_lock(CREATE_LOCK_PREFIX + doctype, ttl_s=LOCK_TTL_S))
-		try:
-			_create_in_savepoint(
-				log,
-				doctype,
-				data,
-				settings,
-				requested=requested,
-				duplicate_key_fields=duplicate_key_fields,
-				default_values=default_values,
-				reconciliation_field=reconciliation_field,
+	for row in earlier:
+		if row.created_doctype and _is_live_document(row.created_doctype, row.created_docname):
+			raise document_creator.DuplicateDocumentError(
+				_("This file was already processed by {0}, which created {1} {2}.").format(
+					row.name, row.created_doctype, row.created_docname
+				)
 			)
-		except Exception as exc:
-			_record_failure(log.name, exc, retry=False, attempt=attempt)
-			raise _FailureRecorded() from exc
+
+
+def _review_notes(resolution: Resolution | None, exc: Exception) -> str:
+	"""Notes for an attempt that was rolled back.
+
+	Records created inside the savepoint no longer exist after the rollback, so the note names them as
+	rolled back. The resolver's own notes are kept, because they explain the review.
+	"""
+	notes = list(resolution.notes) if resolution else []
+	if resolution and resolution.created:
+		created = ", ".join(f"{doctype} {name}" for doctype, name in resolution.created)
+		notes.append(f"Rolled back, so these records were not kept: {created}.")
+	notes.append(str(exc))
+	return "\n".join(notes)
+
+
+def _log(log_name: str, stage: str, **fields: object) -> None:
+	"""Write one structured line. It carries the log name and metadata only, never payloads."""
+	details = "".join(f" {key}={value}" for key, value in fields.items())
+	frappe.logger("llamaindex_integration").info(f"log={log_name} stage={stage}{details}")
+
+
+def _checkpoint(log: Any, status: str, *, error: str | None = None) -> None:
+	"""Store the status (and error text, when given), then commit."""
+	log.set_status(status, error=error)
+	log.save(ignore_permissions=True)
+	frappe.db.commit()
+	_log(log.name, "checkpoint", status=status)
 
 
 def _create_in_savepoint(
@@ -279,11 +202,11 @@ def _create_in_savepoint(
 			raise entity_resolver.LinkedWriteError(
 				_("A linked record was written and then failed, so the draft was not kept.")
 			)
-		resolution.values = _requested_only(resolution.values, requested)
-		resolution.child_rows = _requested_only(resolution.child_rows, requested)
+		resolution.values = requested_only(resolution.values, requested)
+		resolution.child_rows = requested_only(resolution.child_rows, requested)
 		docname = document_creator.create_draft_document(
 			doctype,
-			_requested_only(data, requested),
+			requested_only(data, requested),
 			resolution,
 			duplicate_key_fields=duplicate_key_fields,
 			default_values=default_values,
@@ -313,65 +236,13 @@ def _create_in_savepoint(
 		_checkpoint(log, "Needs Review" if resolution.needs_review else "Completed")
 
 
-def _fill_content_hash(log: Any) -> None:
-	"""Copy the source File's content_hash onto the log when the log has none.
-
-	The file-level duplicate check compares this hash between logs. It reads the File, so it runs before the
-	Resolving Entities checkpoint commits, and never between that commit and the create lock.
-	"""
-	if log.content_hash:
-		return
-	log.content_hash = frappe.db.get_value("File", log.source_file, "content_hash") or None
-
-
-def _raise_if_file_duplicate(log: Any) -> None:
-	"""Raise DuplicateDocumentError when another log already created a live document from this file.
-
-	The other log must share the content_hash, be Completed or Needs Review, and name a created document that
-	still exists and is not cancelled. It runs under the create lock, so a job that finished first is visible.
-	"""
-	if not log.content_hash:
-		return
-	earlier = frappe.get_all(
-		LOG_DOCTYPE,
-		filters={
-			"content_hash": log.content_hash,
-			"name": ["!=", log.name],
-			"status": ["in", FILE_DUPLICATE_STATUSES],
-			"created_docname": ["is", "set"],
-		},
-		fields=["name", "created_doctype", "created_docname"],
-		order_by="creation asc",
-	)
-	for row in earlier:
-		if row.created_doctype and _is_live_document(row.created_doctype, row.created_docname):
-			raise document_creator.DuplicateDocumentError(
-				_("This file was already processed by {0}, which created {1} {2}.").format(
-					row.name, row.created_doctype, row.created_docname
-				)
-			)
-
-
-def _is_live_document(doctype: str, name: str) -> bool:
-	"""True when the document exists and is not cancelled. Only submittable doctypes can be cancelled."""
-	if frappe.get_meta(doctype).is_submittable:
-		docstatus = frappe.db.get_value(doctype, name, "docstatus")
-		return docstatus is not None and docstatus != 2
-	return frappe.db.exists(doctype, name) is not None
-
-
-def _review_notes(resolution: Resolution | None, exc: Exception) -> str:
-	"""Notes for an attempt that was rolled back.
-
-	Records created inside the savepoint no longer exist after the rollback, so the note names them as
-	rolled back. The resolver's own notes are kept, because they explain the review.
-	"""
-	notes = list(resolution.notes) if resolution else []
-	if resolution and resolution.created:
-		created = ", ".join(f"{doctype} {name}" for doctype, name in resolution.created)
-		notes.append(f"Rolled back, so these records were not kept: {created}.")
-	notes.append(str(exc))
-	return "\n".join(notes)
+def _configured_secrets() -> tuple[str, ...]:
+	"""The configured LlamaCloud key, so that it can be removed from stored text. Empty if unavailable."""
+	try:
+		key = get_settings().get_password("llama_cloud_api_key", raise_exception=False)
+	except Exception:
+		return ()
+	return (key,) if key else ()
 
 
 def _record_failure(log_name: str, exc: Exception, *, retry: bool, attempt: int | None = None) -> None:
@@ -382,10 +253,10 @@ def _record_failure(log_name: str, exc: Exception, *, retry: bool, attempt: int 
 	attempt is no longer current, and a log whose document already exists, keep the state they have.
 	Stage 5 calls it with retry=False, while it still holds the create lock. Never raises.
 	"""
-	error_text = _sanitize_traceback("".join(traceback.format_exception(exc)), _configured_secrets())
+	error_text = sanitize_traceback("".join(traceback.format_exception(exc)), _configured_secrets())
 	try:
 		frappe.db.rollback()
-		log = frappe.get_doc(LOG_DOCTYPE, log_name)
+		log = cast(LlamaDocumentLog, frappe.get_doc(LOG_DOCTYPE, log_name))
 		if (attempt is not None and (log.retry_count or 0) != attempt) or log.created_docname:
 			_log(log_name, "failed", error=type(exc).__name__, outcome="stored state kept")
 			return
@@ -404,6 +275,291 @@ def _record_failure(log_name: str, exc: Exception, *, retry: bool, attempt: int 
 			# A dead connection has no open transaction left to discard.
 			frappe.db.rollback()
 		_log(log_name, "failed", error=type(exc).__name__, record_error=type(save_exc).__name__)
+
+
+def _create_document(
+	log: Any,
+	doctype: str,
+	rule: Any,
+	data: dict[str, Any],
+	settings: Any,
+	attempt: int | None,
+	requested: dict[str, Any],
+) -> None:
+	"""Stage 5 under the file lock and the create lock for the target doctype.
+
+	The locks are taken before the savepoint opens and released after the final commit, on every path. A job
+	that waits for them, or times out waiting, never opens a transaction, and LockTimeoutError is retried by
+	process_document_log. Two jobs for one file, or two jobs for one doctype, therefore run one after the other,
+	and the second one's duplicate checks see the first one's committed document.
+
+	A failure in the savepoint is recorded as Failed while the lock is still held, so the next job for this
+	doctype cannot start before that status is committed. Then _FailureRecorded tells process_document_log
+	that the failure is handled. The lock itself is not in the try, so a LockTimeoutError still propagates.
+	"""
+	duplicate_key_fields = parse_duplicate_key_fields(rule.duplicate_key_fields)
+	default_values = document_creator.parse_default_values(rule.default_values)
+	reconciliation_field = rule.reconciliation_field or None
+	with ExitStack() as held:
+		# The file lock comes first, so jobs for one file run one at a time whatever their doctype. Every job
+		# takes the file lock before any doctype lock, so no job waits for a file lock while holding a doctype lock.
+		if log.content_hash:
+			held.enter_context(locks.create_lock(FILE_LOCK_PREFIX + log.content_hash, ttl_s=LOCK_TTL_S))
+		held.enter_context(locks.create_lock(CREATE_LOCK_PREFIX + doctype, ttl_s=LOCK_TTL_S))
+		try:
+			_create_in_savepoint(
+				log,
+				doctype,
+				data,
+				settings,
+				requested=requested,
+				duplicate_key_fields=duplicate_key_fields,
+				default_values=default_values,
+				reconciliation_field=reconciliation_field,
+			)
+		except Exception as exc:
+			_record_failure(log.name, exc, retry=False, attempt=attempt)
+			raise _FailureRecorded() from exc
+
+
+def _fill_content_hash(log: Any) -> None:
+	"""Copy the source File's content_hash onto the log when the log has none.
+
+	The file-level duplicate check compares this hash between logs. It reads the File, so it runs before the
+	Resolving Entities checkpoint commits, and never between that commit and the create lock.
+	"""
+	if log.content_hash:
+		return
+	log.content_hash = frappe.db.get_value("File", log.source_file, "content_hash") or None
+
+
+def _is_inline_image(log: Any) -> bool:
+	"""True for a small image (png, jpg, jpeg or gif under 15 KB), or when the source File's URL appears in the final Communication content.
+
+	Only the file_url is matched in the content. The file name is not, because a name such as INV-0042.pdf
+	can appear in the body of an ordinary invoice email. Content-Id images are rewritten into the
+	Communication after the File hook runs, so only the job can see them.
+	"""
+	source = frappe.db.get_value(
+		"File", log.source_file, ["file_name", "file_url", "file_size"], as_dict=True
+	)
+	if not source:
+		return False
+	if is_small_image(source.file_name, source.file_size):
+		return True
+	if not log.source_communication or not source.file_url:
+		return False
+	content = frappe.db.get_value("Communication", log.source_communication, "content")
+	if not content:
+		return False
+	return source.file_url in content
+
+
+def _classification_is_reusable(log: Any, settings: Any) -> bool:
+	"""A stored classification is reused only when it names a doctype and meets the minimum confidence.
+
+	A low-confidence result stays stored for audit, but the next run classifies again.
+	"""
+	if not log.detected_doctype or log.classification_confidence is None:
+		return False
+	return log.classification_confidence >= settings.min_classification_confidence
+
+
+def _classification_rules(settings: Any) -> list[llama_client.Rule]:
+	return [
+		llama_client.Rule(doctype=row.target_doctype, description=row.classification_description)
+		for row in settings.doctype_rules
+	]
+
+
+def _rule_for(settings: Any, doctype: str) -> Any | None:
+	return next((row for row in settings.doctype_rules if row.target_doctype == doctype), None)
+
+
+def _source_path(log: Any) -> str:
+	return cast(File, frappe.get_doc("File", log.source_file)).get_full_path()
+
+
+def _uploaded_file_id(log: Any, api_key: str) -> str:
+	"""The LlamaCloud file id of the log's source File. Uploads it, and commits the id, the first time."""
+	if not log.llama_file_id:
+		log.llama_file_id = llama_client.upload(
+			api_key, _source_path(log), external_file_id=f"{frappe.local.site}:{log.source_file}"
+		)
+		_checkpoint(log, log.status)
+	return log.llama_file_id
+
+
+def _wait_for_job[T](log: Any, fieldname: str, wait: Callable[[], T]) -> T:
+	"""Run wait. When the remote job failed, was cancelled or is gone, forget its id and re-raise.
+
+	A transient error keeps the id, so the retry waits for the same job. A permanent one clears it and commits,
+	so Retry Ingestion starts a new job instead of waiting on a dead one. Nothing else is committed here.
+	"""
+	try:
+		return wait()
+	except llama_client.LlamaPermanentError:
+		frappe.db.rollback()
+		frappe.db.set_value(LOG_DOCTYPE, log.name, fieldname, None, update_modified=False)
+		frappe.db.commit()
+		raise
+
+
+def _classify_transaction_id(log: Any, rules: list[llama_client.Rule]) -> str:
+	"""llamaindex_edi's idempotency key for classifying this log against these rules, scoped by site and log name.
+
+	A second start with the same key returns the first job, so a job that was started but whose id was never
+	committed is not paid for twice. Once a person edits a rule description, Retry Ingestion classifies again.
+	"""
+	return classify_transaction_id(f"{frappe.local.site}:{log.name}", rules)
+
+
+def _stored_extraction(raw: str) -> dict[str, Any]:
+	"""Return the extracted data stored in raw_extracted_json.
+
+	Logs written before run.data was stored hold the whole ExtractRun envelope. Unwrap it, so a retry of
+	such a log extracts the same data as a fresh run does.
+	"""
+	parsed = json.loads(raw)
+	if isinstance(parsed, dict) and _ENVELOPE_KEY in parsed and isinstance(parsed.get("data"), dict):
+		return parsed["data"]
+	return parsed
+
+
+def _run(log_name: str, attempt: int | None) -> None:
+	"""Stages 1 to 5. Each checkpoint is committed before the next stage starts."""
+	settings = get_settings()
+	log = cast(LlamaDocumentLog, frappe.get_doc(LOG_DOCTYPE, log_name))
+	if attempt is not None and (log.retry_count or 0) != attempt:
+		_log(log_name, "guard", outcome="skipped", reason="superseded by a newer attempt")
+		return
+	if log.created_docname:
+		_log(log_name, "guard", outcome="skipped", reason="document already created")
+		return
+	if not settings.enabled:
+		_checkpoint(log, "Failed", error=DISABLED_MESSAGE)
+		return
+	log.error_traceback = ""
+	if _is_inline_image(log):
+		_checkpoint(log, "Ignored")
+		return
+	api_key = settings.get_password("llama_cloud_api_key", raise_exception=False)
+	if not api_key:
+		_checkpoint(log, "Failed", error=NO_API_KEY_MESSAGE)
+		return
+
+	if not _classification_is_reusable(log, settings):
+		rules = _classification_rules(settings)
+		if not rules:
+			_checkpoint(log, "Failed", error=NO_RULES_MESSAGE)
+			return
+		_checkpoint(log, "Classifying")
+		if not log.classify_job_id:
+			file_id = _uploaded_file_id(log, api_key)
+			log.classify_job_id = llama_client.start_classify(
+				api_key, rules, file_id, transaction_id=_classify_transaction_id(log, rules)
+			)
+			# Commit the job id before waiting, so a retry waits for this job instead of starting another.
+			_checkpoint(log, "Classifying")
+		previous_doctype = log.detected_doctype
+		job_id = log.classify_job_id
+		result = _wait_for_job(
+			log,
+			"classify_job_id",
+			lambda: llama_client.wait_classify(api_key, job_id, timeout_s=CLASSIFY_TIMEOUT_S),
+		)
+		log.classify_job_id = ""
+		if result.doctype != previous_doctype:
+			# Extraction was made for the previous doctype's schema, so it cannot be reused.
+			log.raw_extracted_json = ""
+			log.extract_job_id = ""
+		log.detected_doctype = result.doctype or ""
+		log.classification_confidence = result.confidence
+		log.classification_reasoning = result.reasoning
+		if result.doctype is None or result.confidence < settings.min_classification_confidence:
+			_checkpoint(log, "Needs Review")
+			return
+		# Commit the paid classification now, so a failure later in this run does not bill it again on retry.
+		_checkpoint(log, "Classifying")
+
+	doctype = log.detected_doctype
+	rule = _rule_for(settings, doctype)
+	if rule is None:
+		_checkpoint(log, "Failed", error=f"No Llama DocType Rule for {doctype} in LlamaIndex Settings.")
+		return
+	included_fields = schema_builder.parse_included_fields(rule.included_fields)
+	reconciliation_field = rule.reconciliation_field or None
+	# The properties the target requested. The match keys are added to the schema after this, so they are not in it.
+	requested = schema_builder.target_properties(
+		doctype, included_fields, reconciliation_field=reconciliation_field
+	)
+	schema = schema_builder.build_json_schema_for_doctype(
+		doctype,
+		included_fields,
+		reconciliation_field=reconciliation_field,
+		match_keys=entity_resolver.match_keys(doctype, settings),
+	)
+	if log.raw_extracted_json:
+		data = _stored_extraction(log.raw_extracted_json)
+	else:
+		_checkpoint(log, "Extracting")
+		if not log.extract_job_id:
+			file_id = _uploaded_file_id(log, api_key)
+			log.extract_job_id = llama_client.start_extract(api_key, schema, file_id)
+			# Commit the job id before waiting. Extract has no idempotency key, so this id is the only guard
+			# against paying for a second extraction on retry.
+			_checkpoint(log, "Extracting")
+		job_id = log.extract_job_id
+		result = _wait_for_job(
+			log,
+			"extract_job_id",
+			lambda: llama_client.wait_extract(api_key, job_id, timeout_s=EXTRACT_TIMEOUT_S),
+		)
+		log.raw_extracted_json = result.raw_json
+		log.extract_job_id = ""
+		# Commit the paid extraction before any later step can fail, so a retry does not bill it again.
+		_checkpoint(log, "Extracting")
+		data = result.data
+	data = schema_values(data, schema)
+	# Before the checkpoint, because no DB read may happen between that commit and the create lock.
+	_fill_content_hash(log)
+	_checkpoint(log, "Resolving Entities")
+	_create_document(log, doctype, rule, data, settings, attempt, requested)
+
+
+def process_document_log(log_name: str, attempt: int | None = None) -> None:
+	"""Run the pipeline for one log and write a terminal status.
+
+	attempt is the retry_count the job was enqueued for. A job whose attempt is no longer the log's
+	retry_count returns without doing anything. None skips that check, for jobs queued without an attempt.
+	Catches everything, logs the exception class and the log name only, and never re-raises, so frappe's
+	execute_job does not re-run the job. Stages that already have output are skipped, and a LlamaCloud job
+	whose id is stored is waited for rather than started again, so a retry does not bill LlamaCloud twice.
+	"""
+	started = time.monotonic()
+	try:
+		_run(log_name, attempt)
+	except (llama_client.LlamaTransientError, locks.LockTimeoutError) as exc:
+		_record_failure(log_name, exc, retry=True, attempt=attempt)
+	except _FailureRecorded:
+		# Stage 5 already recorded and committed the failure while it held the lock.
+		pass
+	except Exception as exc:
+		_record_failure(log_name, exc, retry=False, attempt=attempt)
+	_log(log_name, "finished", elapsed=f"{time.monotonic() - started:.1f}s")
+
+
+def _fail_if_still_stale(log_name: str, cutoff: Any) -> int:
+	"""Lock the log, check it is still stale, and fail it. Return 1 when it was failed, otherwise 0."""
+	log = cast(LlamaDocumentLog, frappe.get_doc(LOG_DOCTYPE, log_name, for_update=True))
+	if log.status not in IN_PROGRESS_STATUSES or get_datetime(log.modified) >= cutoff:
+		frappe.db.rollback()
+		return 0
+	log.set_status("Failed", error=STALE_MESSAGE)
+	log.save(ignore_permissions=True)
+	frappe.db.commit()
+	_log(log_name, "failed", error="StaleLog")
+	return 1
 
 
 def fail_stale_logs() -> int:
@@ -430,161 +586,3 @@ def fail_stale_logs() -> int:
 			frappe.db.rollback()
 			_log(row.name, "sweep", outcome="skipped", error=type(exc).__name__)
 	return failed
-
-
-def _fail_if_still_stale(log_name: str, cutoff: Any) -> int:
-	"""Lock the log, check it is still stale, and fail it. Return 1 when it was failed, otherwise 0."""
-	log = frappe.get_doc(LOG_DOCTYPE, log_name, for_update=True)
-	if log.status not in IN_PROGRESS_STATUSES or get_datetime(log.modified) >= cutoff:
-		frappe.db.rollback()
-		return 0
-	log.set_status("Failed", error=STALE_MESSAGE)
-	log.save(ignore_permissions=True)
-	frappe.db.commit()
-	_log(log_name, "failed", error="StaleLog")
-	return 1
-
-
-def _checkpoint(log: Any, status: str, *, error: str | None = None) -> None:
-	"""Store the status (and error text, when given), then commit."""
-	log.set_status(status, error=error)
-	log.save(ignore_permissions=True)
-	frappe.db.commit()
-	_log(log.name, "checkpoint", status=status)
-
-
-def _is_inline_image(log: Any) -> bool:
-	"""True for a small image (png, jpg, jpeg or gif under 15 KB), or when the source File's URL appears in the final Communication content.
-
-	Only the file_url is matched in the content. The file name is not, because a name such as INV-0042.pdf
-	can appear in the body of an ordinary invoice email. Content-Id images are rewritten into the
-	Communication after the File hook runs, so only the job can see them.
-	"""
-	source = frappe.db.get_value(
-		"File", log.source_file, ["file_name", "file_url", "file_size"], as_dict=True
-	)
-	if not source:
-		return False
-	if _is_small_image(source.file_name, source.file_size):
-		return True
-	if not log.source_communication or not source.file_url:
-		return False
-	content = frappe.db.get_value("Communication", log.source_communication, "content")
-	if not content:
-		return False
-	return source.file_url in content
-
-
-def _is_small_image(file_name: str | None, file_size: int | None) -> bool:
-	if file_size is None:
-		return False
-	extension = os.path.splitext(file_name or "")[1].lower().lstrip(".")
-	return extension in INLINE_IMAGE_EXTENSIONS and file_size < INLINE_IMAGE_MAX_BYTES
-
-
-def _classification_is_reusable(log: Any, settings: Any) -> bool:
-	"""A stored classification is reused only when it names a doctype and meets the minimum confidence.
-
-	A low-confidence result stays stored for audit, but the next run classifies again.
-	"""
-	if not log.detected_doctype or log.classification_confidence is None:
-		return False
-	return log.classification_confidence >= settings.min_classification_confidence
-
-
-def _classification_rules(settings: Any) -> list[llama_client.Rule]:
-	return [
-		llama_client.Rule(doctype=row.target_doctype, description=row.classification_description)
-		for row in settings.doctype_rules
-	]
-
-
-def _rule_for(settings: Any, doctype: str) -> Any | None:
-	return next((row for row in settings.doctype_rules if row.target_doctype == doctype), None)
-
-
-def _source_path(log: Any) -> str:
-	return frappe.get_doc("File", log.source_file).get_full_path()
-
-
-def _stored_extraction(raw: str) -> dict[str, Any]:
-	"""Return the extracted data stored in raw_extracted_json.
-
-	Logs written before run.data was stored hold the whole ExtractRun envelope. Unwrap it, so a retry of
-	such a log extracts the same data as a fresh run does.
-	"""
-	parsed = json.loads(raw)
-	if isinstance(parsed, dict) and _ENVELOPE_KEY in parsed and isinstance(parsed.get("data"), dict):
-		return parsed["data"]
-	return parsed
-
-
-def _schema_values(data: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
-	"""Keep only the top-level keys that the schema asked for. Any other key is dropped before resolution."""
-	allowed = schema.get("properties", {})
-	return {key: value for key, value in data.items() if key in allowed}
-
-
-def _requested_only(values: Mapping[str, Any], requested: Mapping[str, Any]) -> dict[str, Any]:
-	"""Keep the header values the target requested. A Table keeps only the columns that its rows requested.
-
-	requested is schema_builder.target_properties, which has no match keys. A value that only a match key asked for is
-	therefore dropped, whether it comes from the extraction or from the resolver's output.
-	"""
-	kept: dict[str, Any] = {}
-	for key, value in values.items():
-		schema = requested.get(key)
-		if schema is None:
-			continue
-		if schema.get("type") == "array" and isinstance(value, list):
-			columns = schema["items"]["properties"]
-			value = [
-				{k: v for k, v in row.items() if k in columns} if isinstance(row, dict) else row
-				for row in value
-			]
-		kept[key] = value
-	return kept
-
-
-def _configured_secrets() -> tuple[str, ...]:
-	"""The configured LlamaCloud key, so that it can be removed from stored text. Empty if unavailable."""
-	try:
-		key = get_settings().get_password("llama_cloud_api_key", raise_exception=False)
-	except Exception:
-		return ()
-	return (key,) if key else ()
-
-
-def _sanitize_traceback(text: str, secrets: tuple[str, ...] = ()) -> str:
-	"""Strip the given secrets, URLs, secrets written as bearer tokens or api_key pairs, and request payloads,
-	then keep the last 8 KB of what remains.
-
-	The tail is kept on purpose. The raising frame and the exception line are the last lines of a traceback,
-	so they survive the cut. A payload that starts mid-line is cut at its start, so the exception class and
-	message survive. Pretty-printed JSON member lines are replaced whole.
-	"""
-	for secret in secrets:
-		text = text.replace(secret, "<redacted>")
-	text = _URL_PATTERN.sub("<url removed>", text)
-	text = _SECRET_PATTERN.sub(r"\1<redacted>", text)
-	lines = [_strip_payload(line) for line in text.splitlines()]
-	text = "\n".join(lines)
-	if len(text) > TRACEBACK_LIMIT:
-		marker = "[truncated]\n"
-		text = marker + text[-(TRACEBACK_LIMIT - len(marker)) :]
-	return text
-
-
-def _strip_payload(line: str) -> str:
-	if _JSON_MEMBER_PATTERN.search(line):
-		return "<payload removed>"
-	match = _INLINE_PAYLOAD_PATTERN.search(line)
-	if match:
-		return line[: match.start()] + "<payload removed>"
-	return line
-
-
-def _log(log_name: str, stage: str, **fields: object) -> None:
-	"""Write one structured line. It carries the log name and metadata only, never payloads."""
-	details = "".join(f" {key}={value}" for key, value in fields.items())
-	frappe.logger("llamaindex_integration").info(f"log={log_name} stage={stage}{details}")

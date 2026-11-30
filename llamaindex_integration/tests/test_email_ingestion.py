@@ -5,17 +5,15 @@
 the handler never raises.
 """
 
-from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 import frappe
+from frappe.core.doctype.file.file import File
 from frappe.model.document import Document
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.services.email_ingestion import (
-	handle_incoming_email_attachment,
-	is_candidate_file,
-)
+from llamaindex_integration.services.email_ingestion import handle_incoming_email_attachment
 
 ENQUEUE = "llamaindex_integration.tasks.enqueue_processing"
 GET_SETTINGS = "llamaindex_integration.services.email_ingestion.get_settings"
@@ -26,12 +24,6 @@ LOG_FIELDS = ["name", "status", "source_communication", "sender_email", "email_s
 
 
 class TestHandleIncomingEmailAttachment(IntegrationTestCase):
-	def setUp(self):
-		super().setUp()
-		self.enqueue = self.enterContext(patch(ENQUEUE, return_value="job-test"))
-		self.log_error = self.enterContext(patch("frappe.log_error"))
-		self._configure_settings(enabled=False, account=None)
-
 	def _configure_settings(self, *, enabled: bool, account: str | None) -> None:
 		settings = frappe.get_single("LlamaIndex Settings")
 		settings.enabled = 1 if enabled else 0
@@ -51,6 +43,12 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		settings.flags.ignore_validate = True
 		settings.save()
 
+	def setUp(self):
+		super().setUp()
+		self.enqueue = self.enterContext(patch(ENQUEUE, return_value="job-test"))
+		self.log_error = self.enterContext(patch("frappe.log_error"))
+		self._configure_settings(enabled=False, account=None)
+
 	def _make_inbox(self) -> str:
 		suffix = frappe.generate_hash(length=8)
 		account = frappe.get_doc(
@@ -60,7 +58,7 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 				"email_id": f"llama-{suffix}@example.com",
 			}
 		).insert(ignore_permissions=True)
-		return account.name
+		return cast(str, account.name)
 
 	def _make_communication(self, account: str | None, **overrides) -> Document:
 		values = {
@@ -76,18 +74,21 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		values.update(overrides)
 		return frappe.get_doc(values).insert(ignore_permissions=True)
 
-	def _make_attachment(self, comm: Document, file_name: str) -> Document:
+	def _make_attachment(self, comm: Document, file_name: str) -> File:
 		suffix = frappe.generate_hash(length=8)
-		return frappe.get_doc(
-			{
-				"doctype": "File",
-				"file_name": file_name,
-				"file_url": f"https://files.example.com/{suffix}/{file_name}",
-				"is_remote_file": 1,
-				"attached_to_doctype": "Communication",
-				"attached_to_name": comm.name,
-			}
-		).insert(ignore_permissions=True)
+		return cast(
+			File,
+			frappe.get_doc(
+				{
+					"doctype": "File",
+					"file_name": file_name,
+					"file_url": f"https://files.example.com/{suffix}/{file_name}",
+					"is_remote_file": 1,
+					"attached_to_doctype": "Communication",
+					"attached_to_name": comm.name,
+				}
+			).insert(ignore_permissions=True),
+		)
 
 	def _scenario(
 		self,
@@ -95,8 +96,8 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		file_name: str = "invoice-42.pdf",
 		monitored: str | None = None,
 		enabled: bool = True,
-		**comm_overrides,
-	) -> Document:
+		**comm_overrides: Any,
+	) -> File:
 		"""Create an inbox, a received Communication and its attachment, then set the settings.
 
 		Settings are off while the fixtures are inserted, so File.after_insert creates nothing.
@@ -109,7 +110,7 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		self._configure_settings(enabled=enabled, account=monitored or account)
 		return attachment
 
-	def _logs_for(self, attachment: Document) -> list[frappe._dict]:
+	def _logs_for(self, attachment: Document) -> list[Any]:
 		return frappe.get_all(LOG, filters={"source_file": attachment.name}, fields=LOG_FIELDS)
 
 	def test_queues_log_and_enqueues_job(self):
@@ -154,7 +155,10 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		self.enqueue.assert_not_called()
 
 	def test_ignores_sent_and_automated_communications(self):
-		cases = [{"sent_or_received": "Sent"}, {"communication_type": "Automated Message"}]
+		cases: list[dict[str, Any]] = [
+			{"sent_or_received": "Sent"},
+			{"communication_type": "Automated Message"},
+		]
 		for overrides in cases:
 			with self.subTest(overrides=overrides):
 				attachment = self._scenario(**overrides)
@@ -199,19 +203,6 @@ class TestHandleIncomingEmailAttachment(IntegrationTestCase):
 		handle_incoming_email_attachment(attachment)
 
 		self.assertEqual(len(self._logs_for(attachment)), 1)
-
-	def test_is_candidate_file_checks_extension_only(self):
-		settings = SimpleNamespace(allowed_extensions=" PDF, .png ,jpg")
-
-		self.assertTrue(is_candidate_file(SimpleNamespace(file_name="scan.Pdf"), settings))
-		self.assertTrue(is_candidate_file(SimpleNamespace(file_name="logo.PNG"), settings))
-		self.assertFalse(is_candidate_file(SimpleNamespace(file_name="notes.txt"), settings))
-		self.assertFalse(is_candidate_file(SimpleNamespace(file_name="report.pdf.exe"), settings))
-		self.assertFalse(is_candidate_file(SimpleNamespace(file_name="pdf"), settings))
-		self.assertFalse(is_candidate_file(SimpleNamespace(file_name=None), settings))
-		self.assertFalse(
-			is_candidate_file(SimpleNamespace(file_name="scan.pdf"), SimpleNamespace(allowed_extensions=""))
-		)
 
 	def test_does_not_duplicate_an_open_log(self):
 		attachment = self._scenario()

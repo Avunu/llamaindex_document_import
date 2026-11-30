@@ -14,20 +14,28 @@ TestVendorInvoicePipeline needs ERPNext for its Purchase Invoice target. It is s
 """
 
 import json
+from typing import Any, cast
 from unittest.mock import patch
 
 import frappe
+from frappe.desk.doctype.todo.todo import ToDo
 from frappe.tests import IntegrationTestCase
+from llamaindex_edi import client as llama_client
 
 from llamaindex_integration import tasks
-from llamaindex_integration.services import llama_client
+from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+	LlamaDocumentLog,
+)
 from llamaindex_integration.tests import MINIMAL_PDF
 
 LOG = "Llama Document Log"
 EMAIL_ID = "llama-pipeline-test@example.com"
 
-CLASSIFY_PATH = "llamaindex_integration.services.llama_client.classify"
-EXTRACT_PATH = "llamaindex_integration.services.llama_client.extract"
+UPLOAD_PATH = "llamaindex_edi.client.upload"
+START_CLASSIFY_PATH = "llamaindex_edi.client.start_classify"
+START_EXTRACT_PATH = "llamaindex_edi.client.start_extract"
+CLASSIFY_PATH = "llamaindex_edi.client.wait_classify"
+EXTRACT_PATH = "llamaindex_edi.client.wait_extract"
 
 # The ERPNext-free target. The duplicate key is sender, a Data field, which is an allowed key type. The
 # description is Text Editor, which is not.
@@ -208,13 +216,19 @@ def _restore_settings() -> None:
 
 
 class _PipelineCase(IntegrationTestCase):
-	"""Mocks the LlamaCloud classify and extract calls, then runs the real pipeline for one log.
+	"""Mocks the LlamaCloud upload, classify and extract calls, then runs the real pipeline for one log.
 
 	A subclass sets `rule` and `bypass_rule_validation`.
 	"""
 
+	rule: dict[str, Any]
+	bypass_rule_validation: bool
+
 	def setUp(self):
 		super().setUp()
+		self.enterContext(patch(UPLOAD_PATH, return_value="dfl-pipeline"))
+		self.enterContext(patch(START_CLASSIFY_PATH, return_value="cls-pipeline"))
+		self.enterContext(patch(START_EXTRACT_PATH, return_value="ext-pipeline"))
 		self.classify = self.enterContext(
 			patch(CLASSIFY_PATH, return_value=_classification(self.rule["target_doctype"]))
 		)
@@ -231,7 +245,7 @@ class _PipelineCase(IntegrationTestCase):
 		frappe.db.commit()
 		super().tearDown()
 
-	def _run_document(self, data: dict, *, content: bytes | None = None) -> frappe._dict:
+	def _run_document(self, data: dict, *, content: bytes | None = None) -> LlamaDocumentLog:
 		"""Queue a log for a File with the given bytes (unique bytes by default), run the real pipeline, and
 		return the reloaded log.
 		"""
@@ -255,9 +269,10 @@ class _PipelineCase(IntegrationTestCase):
 		).insert(ignore_permissions=True)
 		frappe.db.commit()
 
-		tasks.process_document_log(log.name)
+		log_name = cast(str, log.name)
+		tasks.process_document_log(log_name)
 
-		return frappe.get_doc(LOG, log.name)
+		return cast(LlamaDocumentLog, frappe.get_doc(LOG, log_name))
 
 	def _assert_source_file_attached(self, log, doctype: str, docname: str) -> None:
 		if _cloud_storage_attaches_by_association():
@@ -303,10 +318,10 @@ class TestTodoPipeline(_PipelineCase):
 		self.extract.assert_called_once()
 		self.assertEqual(json.loads(log.raw_extracted_json), data)
 
-		todo = frappe.get_doc("ToDo", log.created_docname)
+		todo = cast(ToDo, frappe.get_doc("ToDo", log.created_docname))
 		self.assertEqual(todo.sender, data["sender"])
 		self.assertEqual(todo.priority, "High")
-		self._assert_source_file_attached(log, "ToDo", todo.name)
+		self._assert_source_file_attached(log, "ToDo", log.created_docname)
 
 	def test_second_task_from_the_same_sender_goes_to_review(self):
 		sender = _unique_email()
@@ -348,7 +363,8 @@ class TestVendorInvoicePipeline(_PipelineCase):
 		self.extract.assert_called_once()
 		self.assertEqual(json.loads(log.raw_extracted_json), invoice)
 
-		invoice_doc = frappe.get_doc("Purchase Invoice", log.created_docname)
+		# ERPNext is optional here, so its Purchase Invoice class is not imported.
+		invoice_doc: Any = frappe.get_doc("Purchase Invoice", log.created_docname)
 		self.assertEqual(invoice_doc.docstatus, 0)
 		self.assertEqual(invoice_doc.company, COMPANY)
 		self.assertEqual(invoice_doc.supplier, self.supplier)
@@ -356,7 +372,7 @@ class TestVendorInvoicePipeline(_PipelineCase):
 		self.assertEqual(len(invoice_doc.items), 1)
 		self.assertEqual(invoice_doc.items[0].item_code, self.item)
 		self.assertEqual(invoice_doc.items[0].qty, 2)
-		self._assert_source_file_attached(log, "Purchase Invoice", invoice_doc.name)
+		self._assert_source_file_attached(log, "Purchase Invoice", log.created_docname)
 
 	def test_second_invoice_with_the_same_supplier_and_bill_no_goes_to_review(self):
 		bill_no = _bill_no()

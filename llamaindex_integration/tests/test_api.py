@@ -5,6 +5,7 @@
 created_docname is already set.
 """
 
+from typing import cast
 from unittest.mock import patch
 
 import frappe
@@ -41,7 +42,7 @@ class TestRetryDocumentLog(IntegrationTestCase):
 		).insert(ignore_permissions=True)
 		values = {"doctype": LOG, "status": status, "source_file": source.name}
 		values.update(overrides)
-		return frappe.get_doc(values).insert(ignore_permissions=True).name
+		return cast(str, frappe.get_doc(values).insert(ignore_permissions=True).name)
 
 	def _log_state(self, name: str) -> frappe._dict:
 		return frappe.db.get_value(LOG, name, ["status", "retry_count"], as_dict=True)
@@ -59,6 +60,21 @@ class TestRetryDocumentLog(IntegrationTestCase):
 		self.assertEqual(state.status, "Queued")
 		self.assertEqual(state.retry_count, 1)
 		self.enqueue.assert_called_once_with(name, 1)
+
+	def test_retry_uploads_the_file_again_and_keeps_job_ids(self):
+		# LlamaCloud may have expired the upload. A job that is still running is waited for, not paid for again.
+		name = self._make_log(
+			"Failed", llama_file_id="dfl-old", classify_job_id="cls-running", extract_job_id="ext-running"
+		)
+
+		retry_document_log(name)
+
+		ids = frappe.db.get_value(
+			LOG, name, ["llama_file_id", "classify_job_id", "extract_job_id"], as_dict=True
+		)
+		self.assertFalse(ids.llama_file_id)
+		self.assertEqual(ids.classify_job_id, "cls-running")
+		self.assertEqual(ids.extract_job_id, "ext-running")
 
 	def test_retry_allowed_for_needs_review(self):
 		name = self._make_log("Needs Review")

@@ -10,31 +10,28 @@ value is missing, the default with no rule, and a child Link read from its line 
 
 The fixtures are two Users, a Contact on them, and the core doctypes that link to User and Role: ToDo and Note as
 the target doctypes. Nothing links to Note or ToDo, so ToDo is used only as the target and its Text Editor title is
-checked through _fuzzy_title_allowed. Pure best_fuzzy_match and parse_fieldnames cases use plain unittest. The
-ERPNext Supplier case is skipped when Supplier or Purchase Invoice is absent. TestMatchKeys covers match_keys on a fake
-target, with real Note, ToDo and Role as the linked doctypes. Savepoint rollback is owned by tasks.py and is tested in
-test_pipeline.py.
+checked through fuzzy_title_allowed on real metadata. The pure matching helpers are llamaindex_edi's and are
+tested there. The ERPNext Supplier case is skipped when Supplier or Purchase Invoice is absent. TestMatchKeys covers
+match_keys on a fake target, with real Note, ToDo and Role as the linked doctypes. Savepoint rollback is owned by
+tasks.py and is tested in test_pipeline.py.
 """
 
 import json
-import unittest
 from types import SimpleNamespace
+from typing import cast
 from unittest import mock
 
 import frappe
 from frappe.core.doctype.role.role import Role
 from frappe.tests import IntegrationTestCase
-from rapidfuzz import fuzz
+from llamaindex_edi.matching import fuzzy_title_allowed
 
 from llamaindex_integration.services import entity_resolver
 from llamaindex_integration.services.entity_resolver import (
 	FUZZY_ROW_CAP,
 	Resolution,
-	_fuzzy_title_allowed,
 	_match_link,
-	best_fuzzy_match,
 	match_keys,
-	parse_fieldnames,
 	resolve_entities,
 )
 
@@ -46,48 +43,6 @@ TWIN_EMAILS = ("resolver.twin1@example.com", "resolver.twin2@example.com")
 CONTACT_EMAIL = "resolver.billing@vendor.example.com"
 SHARED_CONTACT_EMAIL = "resolver.shared@vendor.example.com"
 SUPPLIER_GROUP = "Resolver Test Group"
-
-
-class TestBestFuzzyMatch(unittest.TestCase):
-	def test_returns_key_of_exact_match(self):
-		choices = {"SUP-0001": "Acme Supplies", "SUP-0002": "Zenith Industries"}
-		self.assertEqual(best_fuzzy_match("Acme Supplies", choices, 85), "SUP-0001")
-
-	def test_match_ignores_case(self):
-		self.assertEqual(best_fuzzy_match("ACME SUPPLIES", {"SUP-0001": "Acme Supplies"}, 85), "SUP-0001")
-
-	def test_below_threshold_returns_none(self):
-		self.assertIsNone(best_fuzzy_match("Acme", {"SUP-0002": "Zenith Industries"}, 85))
-
-	def test_empty_choices_return_none(self):
-		self.assertIsNone(best_fuzzy_match("Acme", {}, 85))
-
-	def test_widget_10mm_does_not_match_widget_100mm(self):
-		# The raw score clears the threshold, so only the digit-token rule rejects this match.
-		self.assertGreaterEqual(fuzz.WRatio("Widget 10mm", "Widget 100mm"), 85)
-		self.assertIsNone(best_fuzzy_match("Widget 10mm", {"ITEM-0100": "Widget 100mm"}, 85))
-
-	def test_widget_10mm_matches_itself_not_widget_100mm(self):
-		choices = {"ITEM-0010": "Widget 10mm", "ITEM-0100": "Widget 100mm"}
-		self.assertEqual(best_fuzzy_match("Widget 10mm", choices, 85), "ITEM-0010")
-
-	def test_warehouse_a_does_not_match_warehouse_b(self):
-		# Both are above the threshold, so the single-letter token rule is what rejects this match.
-		self.assertGreaterEqual(fuzz.WRatio("Warehouse A", "Warehouse B"), 85)
-		self.assertIsNone(best_fuzzy_match("Warehouse A", {"WH-B": "Warehouse B"}, 85))
-
-	def test_warehouse_a_matches_warehouse_a(self):
-		choices = {"WH-A": "Warehouse A", "WH-B": "Warehouse B"}
-		self.assertEqual(best_fuzzy_match("Warehouse A", choices, 85), "WH-A")
-
-
-class TestParseFieldnames(unittest.TestCase):
-	def test_strips_drops_blanks_and_keeps_order(self):
-		self.assertEqual(parse_fieldnames(" tax_id, ,email ,,username "), ("tax_id", "email", "username"))
-
-	def test_none_and_blank_give_no_fieldnames(self):
-		self.assertEqual(parse_fieldnames(None), ())
-		self.assertEqual(parse_fieldnames("  "), ())
 
 
 def _settings(*rules):
@@ -118,7 +73,7 @@ def _make_user(email: str, first_name: str, username: str) -> str:
 			"send_welcome_email": 0,
 		}
 	).insert(ignore_permissions=True)
-	return user.name
+	return cast(str, user.name)
 
 
 def _make_contact(email: str, users: list[str]) -> str:
@@ -131,7 +86,7 @@ def _make_contact(email: str, users: list[str]) -> str:
 			"links": [{"link_doctype": "User", "link_name": user} for user in users],
 		}
 	).insert(ignore_permissions=True)
-	return contact.name
+	return cast(str, contact.name)
 
 
 class TestEntityResolver(IntegrationTestCase):
@@ -236,9 +191,9 @@ class TestEntityResolver(IntegrationTestCase):
 		self.assertTrue(any("fuzzy-matched" in note for note in res.notes))
 
 	def test_fuzzy_title_is_refused_when_the_title_is_prose(self):
-		self.assertFalse(_fuzzy_title_allowed(frappe.get_meta("ToDo")))  # title is description, a Text Editor
-		self.assertTrue(_fuzzy_title_allowed(frappe.get_meta("Note")))  # title is a Data field
-		self.assertTrue(_fuzzy_title_allowed(frappe.get_meta("User")))  # title is full_name, a Data field
+		self.assertFalse(fuzzy_title_allowed(frappe.get_meta("ToDo")))  # title is description, a Text Editor
+		self.assertTrue(fuzzy_title_allowed(frappe.get_meta("Note")))  # title is a Data field
+		self.assertTrue(fuzzy_title_allowed(frappe.get_meta("User")))  # title is full_name, a Data field
 
 	def test_fuzzy_match_is_skipped_above_the_row_cap(self):
 		rules = _settings(_rule("User", fuzzy=1))

@@ -7,14 +7,13 @@ Frappe does not run validate() on child rows, so LlamaIndex Settings calls valid
 """
 
 import json
-from typing import Any
+from typing import Any, cast
 
 import frappe
 from frappe import _
 from frappe.model import table_fields
 from frappe.model.document import Document
-
-from llamaindex_integration.services.entity_resolver import parse_fieldnames
+from llamaindex_edi.values import parse_fieldnames
 
 # Long text is never compared as a title, exactly or fuzzily.
 TEXT_TITLE_FIELDTYPES = ("Text Editor", "Text", "Long Text")
@@ -159,4 +158,5 @@ def parse_json_object(raw: str | None, label: str) -> dict[str, Any]:
 		frappe.throw(
 			_("{0} must be a JSON object, for example {{}}.").format(label), exc=frappe.ValidationError
 		)
-	return value
+	# frappe.throw raised above unless value is a dict, but it is not typed as never returning.
+	return cast(dict[str, Any], value)

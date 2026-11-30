@@ -5,6 +5,7 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 ## 1. Verified facts
 
 **Frappe**
+
 - `enqueue` takes `job_id` and `deduplicate` (dedupe requires `job_id`). Unknown kwargs such as `log_name` are passed to the job function (frappe/utils/background_jobs.py:76-93, 119-122, 184, 273). The job must accept them.
 - `execute_job` re-runs a job up to 5 times on deadlock or lock timeout (frappe/utils/background_jobs.py:275-290). The `rollback(chain=True)` I confirmed is in the InternalError/RetryBackgroundJobError branch (lines 275-276). The spec review's claim that generic exceptions take that path is not shown.
 - `frappe.db.savepoint(name)` is a method that issues SAVEPOINT and returns None. Undo with `frappe.db.rollback(save_point=name)` (frappe/database/database.py:1249-1253, 1272-1283). The module-level `savepoint(catch=Exception)` context manager swallows exceptions by default (database.py:1631-1652). Its docstring warns against savepoints around filesystem writes (database.py:1272-1280).
@@ -14,21 +15,24 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 - `EmailAccount.receive` commits per mail. Any other exception rolls back that mail and logs an error (frappe/email/doctype/email_account/email_account.py:688-717).
 - File dedupe reuses an existing file only when content_hash, is_private, and the same attached_to pair all match (frappe/core/doctype/file/file.py:545-566). It is not global by file_url.
 - The File doctype has no inline flag. The Content-Id map exists only in memory during parsing (receive.py:631-633).
-- `scrub` lowercases and replaces spaces and hyphens with underscores (frappe/__init__.py:846-849). So "LlamaIndex Settings" maps to folder `llamaindex_settings`.
+- `scrub` lowercases and replaces spaces and hyphens with underscores (frappe/**init**.py:846-849). So "LlamaIndex Settings" maps to folder `llamaindex_settings`.
 - Test bases: `IntegrationTestCase` (frappe/tests/classes/integration_test_case.py:20, extends `UnitTestCase` at unit_test_case.py:29). `DataStewardIntegrationTestCase` is at `bench/apps/data_steward/data_steward/tests/__init__.py:40`.
 - `get_doc(..., for_update=True)` exists (frappe/model/document.py:300). `filelock` exists but is per host (frappe/utils/synchronization.py:15).
 - Dynamic Link validation needs the sibling doctype set before insert (reported: document.py:3022-3053, 717-718). `before_insert` runs too late to fix it.
 
 **Bench and registry**
+
 - Membership is driven by root `pyproject.toml` `[tool.uv.workspace].members` (bench/pyproject.toml:201-249). `sites/apps.txt` is generated. It currently lists `frappe` (line 1) and `data_steward` (line 15). `uv.lock` has zero `llama` entries (grep count 0).
 - An app in apps.txt is auto-installed on the FRAPPE_SITE by `devenv up` (reported: reconcile.py:82-113). `install-app` on test_site also requires the apps.txt entry (reported: installer.py:317-318).
 - The sandbox egress allowlist permits only `nominatim.openstreetmap.org` and `api.github.com`. The LlamaCloud default host is `https://api.cloud.llamaindex.ai` (`llama_cloud/environment.py:7`).
 
 **Python**
+
 - frappe `>=3.14,<3.15` (bench/apps/frappe/pyproject.toml:7). Root `>=3.14` (bench/pyproject.toml:7). erpnext `>=3.14` (bench/apps/erpnext/pyproject.toml:7). cloudflare_email_delivery and data_steward `>=3.14` (pyproject:5). hrms `>=3.10` (bench/apps/hrms/pyproject.toml:7).
 - An internal dev note says "prod is 3.12".
 
 **SDK (wheels, read statically)**
+
 - `llama-cloud-services` 0.6.94 emits a DeprecationWarning at import pointing to `llama-cloud>=1.0` (`llama_cloud_services/__init__.py:15-19`, verified). Its metadata requires `llama-cloud==0.1.46`, `llama-index-core>=0.12.0`, and `pydantic!=2.10,>=2.8` (reported METADATA:8-17).
 - Classify: `LlamaClassify.from_api_key(api_key, ...)` (classifier/client.py:59-73, reported). `aclassify` accepts str/Path inputs (classifier/client.py:167-190, verified). Rules are `ClassifierRule(type, description)` (client.py:77, reported).
 - Extract: `LlamaExtract.extract(data_schema, config, files)` (`extract/extract.py:999-1004`, verified). `config` is required. `ExtractConfig(extraction_target=ExtractTarget.PER_DOC, extraction_mode=ExtractMode.MULTIMODAL)` is the pattern at extract.py:49-52 (verified). Default `max_timeout` is 2000 s (reported extract.py:527-530). Passing `api_key` explicitly avoids the env fallback (reported extract.py:568-571).
@@ -37,6 +41,7 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 - Indel-ratio arithmetic, computed by LCS: "Widget 10mm" vs "Widget 100mm" = 95.65. "Warehouse A" vs "Warehouse B" = 90.91. Both are above the spec's threshold of 85.
 
 **Disagreements and which evidence wins**
+
 - Fuzzy scorer: spec review calls WRatio unverified and computes 88.9. The wheel source confirms WRatio (process_py.py:25), so source wins. The review's arithmetic is wrong, since the Indel ratio is 95.65. The false-accept conclusion still holds.
 - Python: spec review B7 says every app requires `>=3.14`. hrms says `>=3.10`. The pyproject pins outrank the internal dev note, so the prod-3.12 claim is unresolved.
 - Retry path: spec review says generic exceptions roll back with `chain=True`. Only the InternalError branch shows that (background_jobs.py:275-276).
@@ -79,12 +84,14 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 **3.2 SDK seam.** The only lazy import of `llama_cloud_services` is `_load_sdk(api_key)` in `services/llama_client.py`. No other module imports it. Unit tests patch `_load_sdk` with fakes, so the deprecation warning and llama-index-core never load in tests. Public functions return app-owned dataclasses, so SDK types never leave the module. Egress is blocked by the sandbox allowlist anyway. Add the LlamaCloud host only for a live check.
 
 **3.3 Idempotency.**
+
 - The log is the unit of work. Enqueue with `job_id=f"llama-log-{name}-a{retry_count}"` and `deduplicate=True` (background_jobs.py:89-90, 119-122). The attempt number makes ids distinct, because a STARTED job with the same id would block its own retry (`is_job_enqueued` counts STARTED as active, background_jobs.py:676-677). The exact dedupe condition is unverified.
 - Checkpoint after each stage: classification fields, then extracted data. Commit after each. A retry skips stages that already have output, so LlamaCloud is not billed twice.
 - The Purchase Invoice insert and `created_docname` update share one transaction, committed once. Retry refuses when `created_docname` is set, in both api.py and tasks.py.
 - Auto-retry: once, only for `LlamaTransientError`, with the attempt counter incremented. Catch everything in the job and never re-raise, so `execute_job` does not re-run it.
 
 **3.4 Logging and redaction.**
+
 - The API key stays a Password field, read with `get_password` at call time. It is never logged or included in exception text. Keep SDK and httpx loggers at WARNING.
 - Structured log lines carry log name, stage, status, doctype, counts, durations, and exception class only. No file bytes, extracted values, tax IDs, bank data, sender address, or subject.
 - `error_traceback` holds the traceback, truncated to 8 KB, with request URLs and bodies stripped. Do not pass payloads to `frappe.log_error`.
@@ -149,6 +156,7 @@ apps/llamaindex_integration/
 ## 5. Interface contract
 
 **`services/llama_client.py`** (owner: SDK workstream)
+
 - `@dataclass(frozen=True) class Rule: doctype: str; description: str`
 - `@dataclass(frozen=True) class Classification: doctype: str | None; confidence: float; reasoning: str`
 - `@dataclass(frozen=True) class ExtractionResult: data: dict[str, Any]; raw_json: str`
@@ -159,33 +167,40 @@ apps/llamaindex_integration/
 - `def _load_sdk(api_key: str) -> Any`. The only function that imports `llama_cloud_services`.
 
 **`services/schema_builder.py`** (owner: Schema workstream)
+
 - `def build_json_schema_for_doctype(target_doctype: str, included_fields: list[str] | None = None) -> dict[str, Any]`. Raises `frappe.DoesNotExistError`, or `SchemaError(ValueError)` for an unknown field or an empty schema.
 - `def parse_included_fields(raw: str | None) -> list[str] | None`
 - `def fieldtype_to_schema(fieldtype: str, label: str, options: str | None) -> dict[str, Any] | None`. Pure. None means unsupported.
 
 **`services/entity_resolver.py`** (owner: Resolver workstream)
+
 - `@dataclass class Resolution: values: dict[str, Any]; child_rows: dict[str, list[dict[str, Any]]]; notes: list[str]; needs_review: bool; created: list[tuple[str, str]]`
 - `def best_fuzzy_match(query: str, choices: Mapping[str, str], threshold: int) -> str | None`. Pure. Returns the key. Rejects a match whose digit tokens differ.
 - `def resolve_party(party_doctype: str, name: str | None, tax_id: str | None, settings: Any, res: Resolution) -> str | None`. Appends notes. Never raises.
 - `def resolve_entities(target_doctype: str, extracted: dict[str, Any], settings: Any) -> Resolution`. May auto-create masters when enabled. Called inside the creator's savepoint.
 
 **`services/document_creator.py`** (owner: Creator workstream)
+
 - `class DuplicateDocumentError(frappe.ValidationError)`, `class TotalsMismatchError(frappe.ValidationError)`
 - `def create_draft_document(target_doctype: str, extracted: dict[str, Any], resolution: Resolution, settings: Any) -> str`. Opens the savepoint, inserts with `ignore_permissions`, does not commit. Returns the name. Raises the errors above, or `frappe.ValidationError` from insert.
 - `def attach_source_file(source_file: str, target_doctype: str, target_name: str) -> str`. Returns the new File name.
 
 **`services/email_ingestion.py`** (owner: Ingestion workstream)
+
 - `def handle_incoming_email_attachment(doc: Any, method: str | None = None) -> None`. Never raises.
 - `def is_candidate_file(file_doc: Any, settings: Any) -> bool`
 
 **`tasks.py`** (owner: Pipeline workstream)
+
 - `def enqueue_processing(log_name: str, attempt: int = 0) -> str`. Returns the job id.
 - `def process_document_log(log_name: str) -> None`. Catches everything. Writes a terminal status. Does not re-raise.
 
 **`api.py`** (owner: Ingestion workstream)
+
 - `@frappe.whitelist(methods=["POST"]) def retry_document_log(log_name: str) -> str`. Raises `frappe.PermissionError`, or `frappe.ValidationError` when `created_docname` is set or the status is not Failed or Needs Review.
 
 **Doctype controllers** (owner: Doctype workstream)
+
 - `class LlamaIndexSettings(Document)` with `validate()`, plus module function `get_settings() -> LlamaIndexSettings`, which calls `frappe.get_single`.
 - `class LlamaDocumentLog(Document)` with `set_status(status: str, *, error: str | None = None) -> None`. The caller commits.
 
@@ -242,6 +257,7 @@ This replaces the Purchase Invoice-only guard in correction 20 and section 3.13.
 **Why ERPNext is no longer needed for the guard.** The earlier guard checked `supplier` and `bill_no` on Purchase Invoice, so ERPNext was a prerequisite for the duplicate check. The key is now configured per rule, and the guard, lock, and attach code paths name no ERPNext DocType or field. ERPNext appears only in tests, as fixtures. Any submittable DocType can be a rule target with its own key.
 
 **Design.** Every owner implements this contract.
+
 1. **Rule config.** `Llama DocType Rule.duplicate_key_fields` is a Small Text, optional field. It holds comma-separated parent fieldnames of the target, for example `supplier,bill_no`. Blank means no key check. `services/document_creator.parse_duplicate_key_fields(raw)` strips whitespace, drops blanks, and keeps order. The rule controller checks each name against the target meta. The field must exist as a parent field, and its fieldtype must be one of Data, Link, Select, Int, Float, Currency, Percent, or Date. Text fields are out, because Frappe refuses a search index on them. Table fields fail. The field must not be read only, and it must have Search Index on or be unique, so the key lookup does not lock the whole table. The target must stay submittable, and `included_fields` must name fields of the target. Frappe never runs `validate()` on a child row, so `LlamaIndexSettings.validate()` calls the rule check for each of its rows on every save.
 2. **Key check.** `create_draft_document(target_doctype, extracted, resolution, settings, *, duplicate_key_fields=())` builds the parent values after resolution. Empty key tuple skips the check. If any key value is empty, the check is skipped, a note names the empty field, `resolution.needs_review` is set, and the insert proceeds. Otherwise a locking Query Builder read (`for_update`) looks for an existing document with the same key values. Cancelled rows (docstatus 2) are ignored, because targets are submittable. A match raises `DuplicateDocumentError`, which names the doctype, the existing name, and the key fields. Company is set only when the target has a company field and `settings.default_company` is set. The insert uses `ignore_permissions=True` and does not commit. The Purchase Invoice code (`_lock_supplier`, `_raise_if_duplicate`, and `PURCHASE_INVOICE`) is removed.
 3. **Attachment.** `attach_source_file(source_file, target_doctype, target_name)` runs as Administrator and restores the previous user with `frappe.set_user`. It calls `create_attachment_copy(ignore_permissions=True)`. A job running as a user with no read rights on a private source file can therefore still attach the original to the created document.
@@ -263,6 +279,7 @@ This section supersedes the ERPNext-specific entries in the lead overrides and i
 **No ERPNext dependency.** Production code names no ERPNext DocType or field: Company, Supplier, Customer, Item, Item Group, UOM, Purchase Invoice, bill_no, or grand_total. The app runs on a Frappe site without ERPNext. Tests use ERPNext only as a fixture, in the one class that skips when ERPNext is absent. Schema building, entity matching and attachment all read the target's own metadata.
 
 **Llama Entity Match (new child table).** One row per linked doctype, held in `LlamaIndex Settings.entity_matches`. Fields:
+
 - `link_doctype` (Link to DocType, required).
 - `identifier_fields` (Small Text): comma-separated fields matched exactly. Each must exist and be indexed or unique.
 - `fuzzy` (Check, default 0): fuzzy matching on the title field. It requires a title field that is not Text Editor, Text or Long Text.
@@ -282,6 +299,7 @@ A Link field with no row for its doctype uses exact name and exact title only. T
 **Attachment through cloud_storage.** When `cloud_storage` is installed and `File` has a `file_association` field, `attach_source_file` inserts one File Association child row on the source File. The row carries `parent`, `parenttype` "File", `parentfield` "file_association", `link_doctype`, `link_name`, `user`, `timestamp` and `idx`. It uses `db_insert`. It does not save the File, does not create a File row, and copies nothing. A second call for the same target adds no row. Without cloud_storage, the plain branch calls `create_attachment_copy(ignore_permissions=True)`, as in v2.
 
 Side effects of the association path:
+
 - The source File is shared. Each target holds one association row to the same stored file, and no copy exists.
 - The row is written inside the `llama_doc_creation` savepoint. A savepoint rollback removes it, and so does the full rollback on a duplicate, a totals mismatch or a MandatoryError.
 - Whether the row is removed when the target is deleted or cancelled depends on cloud_storage's own handling (`File.remove_file_association`). This was not tested here.
@@ -291,3 +309,29 @@ Side effects of the association path:
 **Decision: rule targets keep the submittable gate.** `LlamaDocTypeRule` still refuses a target that is not submittable, as v2 decided. A site without ERPNext therefore needs a custom submittable DocType before any rule can be saved. ToDo and Note cannot be saved as rule targets. The ERPNext-free pipeline test saves its ToDo rule with `settings.flags.ignore_validate`, and the pipeline does not check the gate. The email ingestion fixtures do the same. Open for the maintainer: whether the gate should stay, given that any number of DocTypes must be able to be a target.
 
 **Code and tests.** `tasks.py` passes `reconciliation_field` to the schema build. It passes `duplicate_key_fields`, `default_values` and `reconciliation_field` to the creator, and it no longer passes settings to the creator. `default_values` is parsed before the create lock is taken, so an invalid value fails the log without a lock or a document. The lock, classification, extraction and checkpoint logic is unchanged. Tests: `test_tasks` uses the new call shapes and covers the rule's `default_values` and `reconciliation_field`. `test_pipeline` runs the ToDo end-to-end on any site and skips the Purchase Invoice class without ERPNext. `test_email_ingestion` no longer sets `default_company`. `test_llama_client` uses ToDo fixtures. `test_api` needed no change.
+
+## v4: llama-cloud 2.x
+
+This section supersedes every entry above that names `llama-cloud-services`, `LlamaClassify`, `LlamaExtract`, `ExtractConfig`, `max_timeout_s` or pydantic.v1 (section 1 SDK facts, corrections 1, 2, 6, 9, 10, 12, sections 3.2 and 3.12, the `llama_client` contract in section 5, and question 4). Those entries stay as written.
+
+**Why.** `llama-cloud-services` 0.6.94 is deprecated: it warns at import and points to `llama-cloud>=1.0`. It pinned `llama-cloud==0.1.46` and pulled in `llama-index-core`. The current SDK is `llama-cloud` 2.20.0 (Python >=3.9). It is generated from the API spec and needs only httpx, pydantic (`<3,>=1.9`), anyio, distro, sniffio and typing-extensions. The pin is now `llama-cloud>=2.20,<3`. The pydantic pin is removed. Relocking the bench dropped `llama-cloud-services`, `llama-index-core` and the packages only they used.
+
+**API, read from the 2.20.0 wheel.** `LlamaCloud(api_key=..., max_retries=...)` (`_client.py`; it falls back to `LLAMA_CLOUD_API_KEY` when no key is passed, so an empty key is still refused before the SDK loads). `files.create(file=, purpose=, external_file_id=)` returns `dfl-...` (`POST /api/v1/beta/files`). `classify.create(file_input=, configuration={"rules": [{"type", "description"}]}, transaction_id=)` (`POST /api/v2/classify`). `transaction_id` is an idempotency key: reusing it returns the first job. `classify.get(id).result` has `type` (None when no rule matched), `confidence` and `reasoning`. `extract.create(file_input=, configuration={"data_schema", "extraction_target", "tier"})` (`POST /api/v2/extract`) has no idempotency key. `extract.get(id).extract_result` is the object. Job status is PENDING, RUNNING, COMPLETED, FAILED or CANCELLED. Errors: `APIError` is the base, `APIStatusError` carries `status_code`, `APIConnectionError` (and `APITimeoutError`) are network failures. The request bodies were checked offline by running the real SDK against an httpx MockTransport.
+
+**Seam.** `_load_sdk` is still the only import of `llama_cloud`. Public functions: `upload`, `start_classify`, `start_extract`, `poll_classify`, `poll_extract` (one read, None while running), `wait_classify` and `wait_extract` (poll until done; LlamaTransientError when the job is still running at the timeout). Status 408, 425, 429 and 5xx and connection errors are transient. Other status errors, other SDK errors, and FAILED or CANCELLED jobs are permanent. A job's `error_message` is not copied, because it can quote the document. The module imports nothing from Frappe and runs on Python 3.11, because the Odoo port (millrun `docs/llamaindex-document-import-plan.md`) shares it. Extraction uses `extraction_target="per_doc"` and tier `agentic`, the nearest match to the old MULTIMODAL mode.
+
+**Pipeline.** The log gains `llama_file_id`, `classify_job_id` and `extract_job_id` (read only). The file is uploaded once, before the first job that needs it. Each job id is committed before the wait, and cleared once its result is stored. A retry finds a stored id and waits for that job instead of starting, and paying for, another. A permanent error clears the id and commits, so the next retry starts a new job. Classify sends `transaction_id = <site>:<log>:<hash of the rules>`, so a classify that was started but whose id was never committed is not paid for twice, while an edited rule set classifies again. A new detected doctype also clears `extract_job_id`. Waits: classify 300 s, extract 900 s, both inside the 1500 s job timeout. Polling blocks inside the one job, because frappe.enqueue has no delay. Retry Ingestion clears `llama_file_id`, because LlamaCloud may expire uploads, and keeps the job ids.
+
+**Open.** Upload purpose is `extract`, and it is used for classify too. The purpose sets retention, and whether a classify job accepts an `extract`-purpose file is checked only in the first live run. Packet splitting now has a client (`split.create`) and stays out of v1.
+
+## v5: the shared llamaindex-edi package
+
+This section supersedes every entry above that places the LlamaCloud client in `services/llama_client.py`, or the pure helpers named below in this app.
+
+**Why.** The Odoo addon `llamaindex_document_import` was ported from this app, and both kept the same client and rules. They now share them through [Avunu/llamaindex-edi](https://github.com/Avunu/llamaindex-edi), a package with no Frappe or Odoo import. `pyproject.toml` depends on `llamaindex-edi>=0.1.1,<0.2`, pinned to the `v0.1.1` tag in `[tool.uv.sources]` until it is published. It brings `llama-cloud` and `rapidfuzz`, which are no longer listed here. The bench relock added it, and the frappe-nix build-deps sync gave it setuptools.
+
+**What moved.** The client (`llamaindex_edi.client`, the former `services/llama_client.py`). The schema rules (`llamaindex_edi.schema`): `services/schema_builder.py` keeps its functions and adds `FrappeBackend`, which hands `frappe.get_meta` to the package and names Frappe's excluded fields (`naming_series` and `amended_from`, and `status` and `docstatus` for a submittable target). Value and setting parsing (`llamaindex_edi.values`): the fieldtype groups, `parse_fieldnames`, `parse_duplicate_key_fields`, `is_blank`, the total parser, `schema_values` and `requested_only`. `parse_default_values` still raises `frappe.ValidationError` with a translated message, keyed on the package's error code. Matching (`llamaindex_edi.matching`): `best_fuzzy_match` and its identifying tokens, the prose-title check, the sender address and the match key spec; the database lookups stay in `entity_resolver`. The extension check and the small-image test (`llamaindex_edi.files`). The classify idempotency key and traceback sanitising (`llamaindex_edi.pipeline`); the key's scope is still `<site>:<log name>`.
+
+**Tests.** The copies of the package's own tests are gone: `test_llama_client` and the pure cases for fuzzy matching, field lists, included fields, fieldtype mapping, fake-metadata schemas, totals and the extension check. What stays reads real metadata or the database. The pipeline tests patch `llamaindex_edi.client`. 288 tests pass on `test_site`.
+
+**Next.** The resolver's and the creator's database steps are the next candidates, behind a backend like the schema's. `edi-addons/tools/check_frappe_parity.py` reports what still differs.

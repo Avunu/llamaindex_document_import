@@ -15,14 +15,20 @@ import json
 import secrets
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 import frappe
 from frappe.core.doctype.file.utils import get_content_hash
+from frappe.desk.doctype.todo.todo import ToDo
 from frappe.tests import IntegrationTestCase
+from llamaindex_edi import client as llama_client
 
 from llamaindex_integration import tasks
-from llamaindex_integration.services import document_creator, entity_resolver, llama_client, locks
+from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+	LlamaDocumentLog,
+)
+from llamaindex_integration.services import document_creator, entity_resolver, locks
 from llamaindex_integration.services.entity_resolver import Resolution
 from llamaindex_integration.services.locks import LockTimeoutError
 from llamaindex_integration.tests import MINIMAL_PDF
@@ -35,8 +41,12 @@ LOCK_NAME = "llama-create:ToDo"
 SETTINGS_PATH = "llamaindex_integration.tasks.get_settings"
 ENQUEUE_PATH = "llamaindex_integration.tasks.enqueue_processing"
 LOCK_PATH = "llamaindex_integration.services.locks.create_lock"
-CLASSIFY_PATH = "llamaindex_integration.services.llama_client.classify"
-EXTRACT_PATH = "llamaindex_integration.services.llama_client.extract"
+UPLOAD_PATH = "llamaindex_edi.client.upload"
+START_CLASSIFY_PATH = "llamaindex_edi.client.start_classify"
+START_EXTRACT_PATH = "llamaindex_edi.client.start_extract"
+# self.classify and self.extract are the waits, so "not called" still means "not classified" or "not extracted".
+CLASSIFY_PATH = "llamaindex_edi.client.wait_classify"
+EXTRACT_PATH = "llamaindex_edi.client.wait_extract"
 BUILD_SCHEMA_PATH = "llamaindex_integration.services.schema_builder.build_json_schema_for_doctype"
 PARSE_FIELDS_PATH = "llamaindex_integration.services.schema_builder.parse_included_fields"
 RESOLVE_PATH = "llamaindex_integration.services.entity_resolver.resolve_entities"
@@ -63,7 +73,7 @@ def _settings(**overrides):
 		"enabled": 1,
 		"min_classification_confidence": 0.8,
 		"doctype_rules": [rule],
-		"get_password": lambda fieldname, raise_exception=True: "test-key",
+		"get_password": lambda *_args, **_kwargs: "test-key",
 	}
 	values.update(overrides)
 	return SimpleNamespace(**values)
@@ -137,6 +147,9 @@ class _PipelineTestCase(IntegrationTestCase):
 		super().setUp()
 		self.settings = _settings()
 		self.get_settings = self.enterContext(patch(SETTINGS_PATH, return_value=self.settings))
+		self.upload = self.enterContext(patch(UPLOAD_PATH, return_value="dfl-test"))
+		self.start_classify = self.enterContext(patch(START_CLASSIFY_PATH, return_value="cls-test"))
+		self.start_extract = self.enterContext(patch(START_EXTRACT_PATH, return_value="ext-test"))
 		self.classify = self.enterContext(patch(CLASSIFY_PATH, return_value=_classification("ToDo", 0.95)))
 		self.extract = self.enterContext(patch(EXTRACT_PATH, return_value=_extraction()))
 		self.build_schema = self.enterContext(patch(BUILD_SCHEMA_PATH, return_value=_schema(["description"])))
@@ -165,7 +178,7 @@ class _PipelineTestCase(IntegrationTestCase):
 
 	def _process(self, log_name):
 		tasks.process_document_log(log_name)
-		return frappe.get_doc(LOG, log_name)
+		return cast(LlamaDocumentLog, frappe.get_doc(LOG, log_name))
 
 	def _todo(self, description):
 		return frappe.get_doc({"doctype": "ToDo", "description": description}).insert(ignore_permissions=True)
@@ -209,15 +222,26 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		self.assertEqual(log.created_docname, self.target.name)
 		self.assertEqual(log.resolution_notes, "matched contact")
 		self.assertEqual(json.loads(log.raw_extracted_json), SAMPLE_DATA)
-		self.assertEqual(self.classify.call_args.args[0], "test-key")
+		self.upload.assert_called_once()
+		self.assertEqual(self.upload.call_args.args[0], "test-key")
 		self.assertEqual(
-			self.classify.call_args.args[1],
+			self.upload.call_args.kwargs["external_file_id"], f"{frappe.local.site}:{log.source_file}"
+		)
+		self.assertEqual(self.start_classify.call_args.args[0], "test-key")
+		self.assertEqual(
+			self.start_classify.call_args.args[1],
 			[llama_client.Rule(doctype="ToDo", description="Follow-up request")],
 		)
+		self.assertEqual(self.start_classify.call_args.args[2], "dfl-test")
+		self.classify.assert_called_once_with("test-key", "cls-test", timeout_s=300)
 		self.build_schema.assert_called_once_with(
 			"ToDo", ["description"], reconciliation_field=None, match_keys={}
 		)
-		self.assertEqual(self.extract.call_args.kwargs["max_timeout_s"], 900)
+		self.start_extract.assert_called_once_with("test-key", _schema(["description"]), "dfl-test")
+		self.extract.assert_called_once_with("test-key", "ext-test", timeout_s=900)
+		self.assertEqual(log.llama_file_id, "dfl-test")
+		self.assertFalse(log.classify_job_id)
+		self.assertFalse(log.extract_job_id)
 		self.attach.assert_called_once_with(log.source_file, "ToDo", self.target.name)
 
 	def test_success_copies_the_source_content_hash_onto_the_log(self):
@@ -560,7 +584,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 
 		tasks.process_document_log(name, attempt=1)
 
-		self.assertEqual(frappe.get_doc(LOG, name).status, "Completed")
+		self.assertEqual(frappe.db.get_value(LOG, name, "status"), "Completed")
 
 	def test_stored_envelope_from_an_older_run_is_unwrapped_on_retry(self):
 		# Logs written before run.data was stored hold the whole ExtractRun envelope.
@@ -660,6 +684,94 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		self.assertIn("<redacted>", log.error_traceback)
 
 
+class TestLlamaCloudJobs(_PipelineTestCase):
+	"""The file is uploaded once, each remote job id is committed before the wait, and a retry resumes it."""
+
+	def _process_with_failure(self, wait, error):
+		wait.side_effect = error
+		with patch(ENQUEUE_PATH):
+			log = self._process(self._make_log().name)
+		wait.side_effect = None
+		return log
+
+	def test_classify_job_still_running_is_resumed_not_restarted(self):
+		log = self._process_with_failure(self.classify, llama_client.LlamaTransientError("still running"))
+		self.assertEqual(log.status, "Failed")
+		self.assertEqual(log.classify_job_id, "cls-test")
+		self.assertEqual(log.llama_file_id, "dfl-test")
+
+		log = self._process(log.name)
+
+		self.assertEqual(log.status, "Completed")
+		self.upload.assert_called_once()
+		self.start_classify.assert_called_once()
+		self.assertEqual(self.classify.call_count, 2)
+		self.assertEqual(self.classify.call_args.args[1], "cls-test")
+		self.assertFalse(log.classify_job_id)
+
+	def test_extract_job_still_running_is_resumed_not_restarted(self):
+		log = self._process_with_failure(self.extract, llama_client.LlamaTransientError("still running"))
+		self.assertEqual(log.extract_job_id, "ext-test")
+		self.assertFalse(log.raw_extracted_json)
+
+		log = self._process(log.name)
+
+		self.assertEqual(log.status, "Completed")
+		self.start_extract.assert_called_once()
+		self.start_classify.assert_called_once()
+		self.assertEqual(self.extract.call_args.args[1], "ext-test")
+		self.assertFalse(log.extract_job_id)
+		self.assertEqual(json.loads(log.raw_extracted_json), SAMPLE_DATA)
+
+	def test_failed_remote_job_is_forgotten_so_the_next_run_starts_a_new_one(self):
+		for wait, field, start in (
+			(self.classify, "classify_job_id", self.start_classify),
+			(self.extract, "extract_job_id", self.start_extract),
+		):
+			with self.subTest(field=field):
+				start.reset_mock()
+				log = self._process_with_failure(wait, llama_client.LlamaPermanentError("job ended FAILED"))
+				self.assertEqual(log.status, "Failed")
+				self.assertFalse(log.get(field))
+				self.assertIn("LlamaPermanentError", log.error_traceback)
+
+				self.assertEqual(self._process(log.name).status, "Completed")
+				self.assertEqual(start.call_count, 2)
+
+	def test_new_doctype_discards_an_extract_job_started_for_the_old_one(self):
+		name = self._make_log(
+			detected_doctype="Note", classification_confidence=0.4, extract_job_id="ext-for-note"
+		).name
+
+		log = self._process(name)
+
+		self.assertEqual(log.detected_doctype, "ToDo")
+		self.start_extract.assert_called_once()
+		self.assertEqual(self.extract.call_args.args[1], "ext-test")
+
+	def test_upload_is_skipped_when_the_file_id_is_stored(self):
+		log = self._process(self._make_log(llama_file_id="dfl-stored").name)
+
+		self.upload.assert_not_called()
+		self.assertEqual(self.start_classify.call_args.args[2], "dfl-stored")
+		self.assertEqual(self.start_extract.call_args.args[2], "dfl-stored")
+		self.assertEqual(log.status, "Completed")
+
+	def test_classify_transaction_id_is_stable_for_the_same_rules_and_changes_with_them(self):
+		log = self._make_log()
+		rules = [llama_client.Rule(doctype="ToDo", description="Follow-up request")]
+		edited = [llama_client.Rule(doctype="ToDo", description="A request to follow up with a vendor")]
+
+		first = tasks._classify_transaction_id(log, rules)
+
+		self.assertEqual(first, tasks._classify_transaction_id(log, list(rules)))
+		self.assertNotEqual(first, tasks._classify_transaction_id(log, edited))
+		self.assertTrue(first.startswith(f"{frappe.local.site}:{log.name}:"))
+
+		self._process(log.name)
+		self.assertEqual(self.start_classify.call_args.kwargs["transaction_id"], first)
+
+
 class TestMatchKeysAreNotWritten(_PipelineTestCase):
 	"""A match key is read by the resolver and never written. These tests run the real resolver and creator."""
 
@@ -682,7 +794,7 @@ class TestMatchKeysAreNotWritten(_PipelineTestCase):
 		)
 
 		self.assertEqual(log.status, "Completed")
-		created = frappe.get_doc("ToDo", log.created_docname)
+		created = cast(ToDo, frappe.get_doc("ToDo", log.created_docname))
 		self.assertEqual(created.description, "Call the supplier")
 		self.assertEqual(created.priority, "Medium")
 
