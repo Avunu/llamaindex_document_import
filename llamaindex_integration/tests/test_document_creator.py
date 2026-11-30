@@ -16,13 +16,19 @@ import unittest
 import uuid
 from datetime import date
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import frappe
+from frappe.core.doctype.file.file import File
+from frappe.desk.doctype.note.note import Note
 from frappe.desk.doctype.todo.todo import ToDo
 from frappe.model.document import Document
 from frappe.tests import IntegrationTestCase
 
+from llamaindex_integration.llamaindex_integration.doctype.llama_doctype_rule.llama_doctype_rule import (
+	LlamaDocTypeRule,
+)
 from llamaindex_integration.services.document_creator import (
 	KEY_SKIPPED_NOTE,
 	MISSING_COMPUTED_TOTAL_NOTE,
@@ -32,13 +38,11 @@ from llamaindex_integration.services.document_creator import (
 	_duplicate_query,
 	_normalize_key_value,
 	_parent_values,
-	_parse_total,
 	_require_computed_reconciliation_field,
 	_uses_file_association,
 	attach_source_file,
 	create_draft_document,
 	parse_default_values,
-	parse_duplicate_key_fields,
 )
 from llamaindex_integration.services.entity_resolver import Resolution
 from llamaindex_integration.tests import MINIMAL_PDF
@@ -189,19 +193,6 @@ def _file_meta(*fieldnames):
 	return SimpleNamespace(has_field=lambda fieldname: fieldname in fieldnames)
 
 
-class TestParseDuplicateKeyFields(unittest.TestCase):
-	def test_none_and_blank_input_give_no_fields(self):
-		for raw in (None, "", "   ", " , ,"):
-			with self.subTest(raw=raw):
-				self.assertEqual(parse_duplicate_key_fields(raw), ())
-
-	def test_whitespace_and_blank_parts_are_dropped(self):
-		self.assertEqual(parse_duplicate_key_fields(" supplier ,  bill_no ,, "), ("supplier", "bill_no"))
-
-	def test_order_is_kept(self):
-		self.assertEqual(parse_duplicate_key_fields("bill_no,supplier"), ("bill_no", "supplier"))
-
-
 class TestParseDefaultValues(IntegrationTestCase):
 	def test_none_and_blank_input_give_no_defaults(self):
 		for raw in (None, "", "   "):
@@ -259,7 +250,7 @@ class TestDuplicateKeyOnNote(IntegrationTestCase):
 
 		name = create_draft_document("Note", {"title": title}, _resolution(), duplicate_key_fields=("title",))
 
-		self.assertEqual(frappe.get_doc("Note", name).title, title)
+		self.assertEqual(frappe.db.get_value("Note", name, "title"), title)
 
 	def test_unknown_key_field_raises_before_any_document_is_built(self):
 		with (
@@ -430,7 +421,7 @@ class TestDefaultValues(_MarkedToDoTestCase):
 			default_values={"seen_by.user": "Administrator"},
 		)
 
-		self.assertEqual(frappe.get_doc("Note", name).seen_by, [])
+		self.assertEqual(cast(Note, frappe.get_doc("Note", name)).seen_by, [])
 
 	def test_default_key_must_name_a_value_field_of_the_target(self):
 		with (
@@ -539,21 +530,6 @@ class TestDateKeyValues(_MarkedToDoTestCase):
 			)
 
 
-class TestParseTotal(unittest.TestCase):
-	def test_plain_and_thousands_separated_totals_are_read(self):
-		self.assertEqual(_parse_total("1,234.50"), 1234.5)
-		self.assertEqual(_parse_total("1,234,567"), 1234567.0)
-		self.assertEqual(_parse_total("-1,234"), -1234.0)
-		self.assertEqual(_parse_total(" 99.5 "), 99.5)
-		self.assertEqual(_parse_total(12), 12.0)
-
-	def test_a_comma_that_is_not_a_thousands_separator_makes_the_total_unreadable(self):
-		# Stripping the comma of "1.234,50" would read it as 1.2345, so it is unreadable instead.
-		for raw in ("1.234,50", "12,34", "1234,5", "1,23"):
-			with self.subTest(raw=raw):
-				self.assertIsNone(_parse_total(raw))
-
-
 class TestReconciliationFieldGuard(unittest.TestCase):
 	def _check(self, docfield):
 		meta = SimpleNamespace(get_field=lambda fieldname: docfield)
@@ -601,7 +577,7 @@ class TestDraftInsertAndTotals(IntegrationTestCase):
 		name = create_draft_document("ToDo", {"description": "Draft from test"}, resolution)
 
 		self.assertFalse(resolution.needs_review)
-		todo = frappe.get_doc("ToDo", name)
+		todo = cast(ToDo, frappe.get_doc("ToDo", name))
 		self.assertEqual(todo.description, "Draft from test")
 		self.assertEqual(todo.docstatus, 0)
 
@@ -768,13 +744,16 @@ class TestReconciliationFieldMustBeComputed(IntegrationTestCase):
 
 	def test_writable_reconciliation_field_is_refused_by_the_rule(self):
 		# paid_amount is a writable Currency field of Purchase Invoice, so the rule refuses it.
-		rule = frappe.get_doc(
-			{
-				"doctype": "Llama DocType Rule",
-				"target_doctype": PURCHASE_INVOICE,
-				"classification_description": "Vendor invoice",
-				"reconciliation_field": "paid_amount",
-			}
+		rule = cast(
+			LlamaDocTypeRule,
+			frappe.get_doc(
+				{
+					"doctype": "Llama DocType Rule",
+					"target_doctype": PURCHASE_INVOICE,
+					"classification_description": "Vendor invoice",
+					"reconciliation_field": "paid_amount",
+				}
+			),
 		)
 		with self.assertRaisesRegex(
 			frappe.ValidationError, "Reconciliation Field paid_amount .* must be a read-only"
@@ -816,10 +795,10 @@ class TestAttachSourceFilePlainBranch(IntegrationTestCase):
 		source = _remote_file("llamaindex-test-invoice.pdf")
 		todo = _todo("Attachment target")
 
-		new_name = attach_source_file(source.name, "ToDo", todo.name)
+		new_name = attach_source_file(cast(str, source.name), "ToDo", todo.name)
 
 		self.assertNotEqual(new_name, source.name)
-		attached = frappe.get_doc("File", new_name)
+		attached = cast(File, frappe.get_doc("File", new_name))
 		self.assertEqual(attached.file_url, source.file_url)
 		self.assertEqual(attached.attached_to_doctype, "ToDo")
 		self.assertEqual(attached.attached_to_name, todo.name)
@@ -831,14 +810,17 @@ class TestAttachSourceFilePlainBranch(IntegrationTestCase):
 		job_user = _make_user("llamaindex-test-job@example.test")
 
 		frappe.set_user(owner)
-		source = frappe.get_doc(
-			{
-				"doctype": "File",
-				"file_name": f"{_unique('llama-private')}.pdf",
-				"content": MINIMAL_PDF,
-				"is_private": 1,
-			}
-		).insert(ignore_permissions=True)
+		source = cast(
+			File,
+			frappe.get_doc(
+				{
+					"doctype": "File",
+					"file_name": f"{_unique('llama-private')}.pdf",
+					"content": MINIMAL_PDF,
+					"is_private": 1,
+				}
+			).insert(ignore_permissions=True),
+		)
 		frappe.set_user("Administrator")
 		todo = _todo("Attachment target")
 
@@ -846,11 +828,11 @@ class TestAttachSourceFilePlainBranch(IntegrationTestCase):
 		# The precondition: the job user cannot read the source, so only the Administrator copy can succeed.
 		self.assertFalse(frappe.has_permission("File", "read", doc=source, user=job_user))
 
-		new_name = attach_source_file(source.name, "ToDo", todo.name)
+		new_name = attach_source_file(cast(str, source.name), "ToDo", todo.name)
 
 		self.assertEqual(frappe.session.user, job_user)
 		self.assertNotEqual(new_name, source.name)
-		attached = frappe.get_doc("File", new_name)
+		attached = cast(File, frappe.get_doc("File", new_name))
 		self.assertEqual(attached.file_url, source.file_url)
 		self.assertEqual(attached.attached_to_doctype, "ToDo")
 		self.assertEqual(attached.attached_to_name, todo.name)

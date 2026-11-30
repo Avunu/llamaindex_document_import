@@ -26,12 +26,15 @@ class LlamaDocumentLog(Document):
 
 		classification_confidence: DF.Float
 		classification_reasoning: DF.SmallText
+		classify_job_id: DF.Data
 		content_hash: DF.Data
 		created_docname: DF.DynamicLink
 		created_doctype: DF.Link
 		detected_doctype: DF.Link
 		email_subject: DF.Data
 		error_traceback: DF.Code
+		extract_job_id: DF.Data
+		llama_file_id: DF.Data
 		naming_series: DF.Literal["LLAMA-.YYYY.-.#####"]
 		raw_extracted_json: DF.Code
 		resolution_notes: DF.SmallText

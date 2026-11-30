@@ -13,52 +13,27 @@ person confirms it before the draft is used. A value that matches nothing is lef
 resolve_entities runs inside the savepoint that tasks.py opens. It does not open, release or commit savepoints.
 """
 
-import json
-import re
 from collections import ChainMap
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import frappe
 from frappe.model.meta import Meta
 from frappe.query_builder.functions import Lower
-from frappe.utils import cint, parse_addr, strip_html
-from rapidfuzz import fuzz, process, utils
+from frappe.utils import cint
+from llamaindex_edi.matching import (
+	DEFAULT_FUZZY_THRESHOLD,
+	FUZZY_ROW_CAP,
+	best_fuzzy_match,
+	fuzzy_title_allowed,
+	key_spec,
+	sender_address,
+)
+from llamaindex_edi.values import VALUE_FIELDTYPES, ConfigError, is_blank, json_object, parse_fieldnames
+from llamaindex_edi.values import text as _text
 
 from llamaindex_integration.services import schema_builder
-
-DEFAULT_FUZZY_THRESHOLD = 85
-
-# A fuzzy match scans every active row of the linked doctype, so larger tables are not fuzzy-matched.
-FUZZY_ROW_CAP = 5000
-
-# A title of one of these types holds prose, so a fuzzy match on it is not meaningful.
-TEXT_TITLE_FIELDTYPES = frozenset({"Long Text", "Text", "Text Editor"})
-
-# Only these fieldtypes are copied from extracted data. Layout, table, attachment, password and dynamic
-# link fields are never copied, which matches the schema builder.
-VALUE_FIELDTYPES = frozenset(
-	{
-		"Check",
-		"Currency",
-		"Data",
-		"Date",
-		"Datetime",
-		"Float",
-		"Int",
-		"Link",
-		"Long Int",
-		"Long Text",
-		"Percent",
-		"Select",
-		"Small Text",
-		"Text",
-		"Text Editor",
-	}
-)
-
-_TOKEN_RE = re.compile(r"\w+")
 
 
 @dataclass
@@ -95,83 +70,6 @@ class _LinkRule:
 	default_values: Mapping[str, Any] = field(default_factory=dict)
 
 
-def best_fuzzy_match(query: str, choices: Mapping[str, str], threshold: int) -> str | None:
-	"""Return the key of the best choice whose WRatio score meets threshold, or None.
-
-	Pure. The match is rejected when the identifying tokens of query and the matched choice differ.
-	Identifying tokens are those containing a digit, and single letters such as the A in "Warehouse A".
-	So "Widget 10mm" does not match "Widget 100mm", and "Warehouse A" does not match "Warehouse B".
-	Only the single best candidate is checked, so a rejected best candidate returns None even when a
-	weaker candidate would pass. That is the conservative outcome.
-	"""
-	if not query or not choices:
-		return None
-	keys = list(choices)
-	best = process.extractOne(
-		query,
-		[choices[key] or "" for key in keys],
-		scorer=fuzz.WRatio,
-		processor=utils.default_process,
-		score_cutoff=threshold,
-	)
-	if best is None:
-		return None
-	matched_text, _score, index = best
-	if _identifying_tokens(query) != _identifying_tokens(matched_text):
-		return None
-	return keys[index]
-
-
-def parse_fieldnames(raw: str | None) -> tuple[str, ...]:
-	"""Split a comma-separated fieldname list. Whitespace is stripped, blank parts are dropped, and the order is kept."""
-	if not raw:
-		return ()
-	return tuple(part.strip() for part in raw.split(",") if part.strip())
-
-
-def resolve_entities(
-	target_doctype: str, extracted: dict[str, Any], settings: Any, *, sender_email: str | None = None
-) -> Resolution:
-	"""Resolve every Link field of target_doctype and of its child doctypes.
-
-	May auto-create linked records when their Llama Entity Match row allows it. sender_email is the sender's
-	address, with or without a display name. It is used for the Contact lookup. Called by tasks.py inside the
-	llama_doc_creation savepoint. Never raises.
-	"""
-	res = Resolution()
-	try:
-		_resolve_into(target_doctype, extracted or {}, settings, res, sender_email=sender_email)
-	except Exception as exc:
-		_flag(res, f"Entity resolution for {target_doctype} failed ({type(exc).__name__}). Review needed.")
-	return res
-
-
-def _fuzzy_title_allowed(meta: Meta) -> bool:
-	"""False when the title field holds prose (Text Editor, Text or Long Text). Falls back to name, which is allowed."""
-	docfield = meta.get_field(meta.get_title_field())
-	return docfield is None or docfield.fieldtype not in TEXT_TITLE_FIELDTYPES
-
-
-def _identifying_tokens(text: str) -> list[str]:
-	return sorted(
-		token
-		for token in _TOKEN_RE.findall(text.lower())
-		if len(token) == 1 or any(char.isdigit() for char in token)
-	)
-
-
-def _text(value: Any) -> str:
-	return "" if value is None else str(value).strip()
-
-
-def _sender_address(sender_email: str | None) -> str:
-	"""The lowercased address in sender_email, which may carry a display name, or '' when there is none."""
-	text = _text(sender_email)
-	if not text:
-		return ""
-	return (parse_addr(text)[1] or "").strip().lower()
-
-
 def _flag(res: Resolution, note: str) -> None:
 	res.notes.append(note)
 	res.needs_review = True
@@ -182,17 +80,10 @@ def _ambiguous(res: Resolution, where: str, doctype: str, what: str) -> None:
 
 
 def _json_object(raw: Any, label: str) -> dict[str, Any]:
-	if raw is None or raw == "":
-		return {}
-	if isinstance(raw, Mapping):
-		return dict(raw)
 	try:
-		value = json.loads(raw)
-	except (TypeError, ValueError) as exc:
-		raise _RuleError(f"{label} is not valid JSON") from exc
-	if not isinstance(value, dict):
-		raise _RuleError(f"{label} must be a JSON object")
-	return value
+		return json_object(raw, label)
+	except ConfigError as exc:
+		raise _RuleError(str(exc)) from exc
 
 
 def _link_rule(settings: Any, linked: str) -> _LinkRule:
@@ -278,7 +169,7 @@ def _contact_names(doctype: str, sender: str, active: dict[str, Any]) -> list[st
 
 
 def _fuzzy_match(doctype: str, meta: Meta, value: str, active: dict[str, Any], settings: Any) -> str | None:
-	if not _fuzzy_title_allowed(meta):
+	if not fuzzy_title_allowed(meta):
 		return None
 	if _active_count(doctype, active) > FUZZY_ROW_CAP:
 		return None
@@ -286,18 +177,6 @@ def _fuzzy_match(doctype: str, meta: Meta, value: str, active: dict[str, Any], s
 	rows = frappe.get_all(doctype, filters=active, fields=list(dict.fromkeys(["name", title_field])))
 	choices = {row["name"]: row.get(title_field) or row["name"] for row in rows}
 	return best_fuzzy_match(value, choices, _fuzzy_threshold(settings))
-
-
-def is_blank(fieldtype: str | None, value: Any) -> bool:
-	"""True when value counts as not set for a field of fieldtype.
-
-	None, blank text and an empty list are blank. Text Editor text that holds only HTML, such as "<p><br></p>", is blank too.
-	The creator uses this for default values, and the resolver uses it for required values, so both agree.
-	"""
-	if isinstance(value, str):
-		text = strip_html(value) if fieldtype == "Text Editor" else value
-		return not text.strip()
-	return value is None or value == []
 
 
 def _is_missing(docfield: Any, value: Any) -> bool:
@@ -342,7 +221,7 @@ def _auto_create(
 			res.write_failed = True
 		_flag(res, f"{where}: could not create {doctype} from '{value}' ({type(exc).__name__}). Left blank.")
 		return None
-	res.created.append((doctype, doc.name))
+	res.created.append((doctype, cast(str, doc.name)))
 	_flag(res, f"{where}: created {doctype} {doc.name} from '{value}'. Check it.")
 	return doc.name
 
@@ -511,7 +390,7 @@ def _resolve_rows(
 				_resolve_fields(
 					child_meta,
 					row,
-					ChainMap(row, parent),
+					ChainMap(row, dict(parent)),
 					settings,
 					res,
 					sender=sender,
@@ -536,7 +415,7 @@ def _resolve_into(
 		return
 
 	meta = frappe.get_meta(target_doctype)
-	sender = _sender_address(sender_email)
+	sender = sender_address(sender_email)
 	res.values.update(_resolve_fields(meta, extracted, extracted, settings, res, sender=sender, prefix=""))
 
 	for table in meta.get_table_fields():
@@ -548,6 +427,71 @@ def _resolve_into(
 		res.child_rows[table.fieldname] = _resolve_rows(
 			child_meta, rows, extracted, settings, res, sender=sender
 		)
+
+
+def resolve_entities(
+	target_doctype: str, extracted: dict[str, Any], settings: Any, *, sender_email: str | None = None
+) -> Resolution:
+	"""Resolve every Link field of target_doctype and of its child doctypes.
+
+	May auto-create linked records when their Llama Entity Match row allows it. sender_email is the sender's
+	address, with or without a display name. It is used for the Contact lookup. Called by tasks.py inside the
+	llama_doc_creation savepoint. Never raises.
+	"""
+	res = Resolution()
+	try:
+		_resolve_into(target_doctype, extracted or {}, settings, res, sender_email=sender_email)
+	except Exception as exc:
+		_flag(res, f"Entity resolution for {target_doctype} failed ({type(exc).__name__}). Review needed.")
+	return res
+
+
+def _writable_fieldnames(meta: Meta) -> set[str]:
+	"""The fieldnames of meta that are not read-only. The resolver can write a value into each of them."""
+	return {docfield.fieldname for docfield in meta.fields if not docfield.read_only}
+
+
+def _collect_link_keys(
+	bucket: dict[str, dict],
+	linked: str | None,
+	settings: Any,
+	*,
+	exclude: set[str],
+) -> None:
+	"""Add to bucket the keys that resolving one Link to linked reads, except those in exclude or already in bucket."""
+	if not linked:
+		return
+	try:
+		rule = _link_rule(settings, linked)
+	except _RuleError:
+		return
+	if not rule.identifier_fields and not rule.auto_create:
+		return
+	if not frappe.db.exists("DocType", linked):
+		return
+
+	linked_meta = frappe.get_meta(linked)
+	fieldnames = list(rule.identifier_fields)
+	if rule.auto_create:
+		fieldnames += [
+			docfield.fieldname
+			for docfield in linked_meta.fields
+			if docfield.fieldname
+			and docfield.reqd
+			and docfield.fieldtype in VALUE_FIELDTYPES
+			and _is_missing(docfield, rule.default_values.get(docfield.fieldname))
+		]
+	for fieldname in fieldnames:
+		key = rule.extracted_keys.get(fieldname, fieldname)
+		if key in exclude:
+			continue
+		spec = key_spec(linked_meta, fieldname)
+		if key not in bucket:
+			bucket[key] = spec
+		elif bucket[key]["fieldtype"] != spec["fieldtype"]:
+			# Two linked fields read this key with different types, and one schema type cannot serve both. Text is used,
+			# and each link compares the text with its own field.
+			bucket[key] = {"fieldtype": "Data", "label": bucket[key]["label"], "options": None}
 
 
 def match_keys(target_doctype: str, settings: Any) -> dict[str, dict[str, dict]]:
@@ -593,62 +537,3 @@ def match_keys(target_doctype: str, settings: Any) -> dict[str, dict[str, dict]]
 				):
 					_collect_link_keys(bucket, child_docfield.options, settings, exclude=row_exclude)
 	return {level: keys for level, keys in levels.items() if keys}
-
-
-def _writable_fieldnames(meta: Meta) -> set[str]:
-	"""The fieldnames of meta that are not read-only. The resolver can write a value into each of them."""
-	return {docfield.fieldname for docfield in meta.fields if not docfield.read_only}
-
-
-def _collect_link_keys(
-	bucket: dict[str, dict],
-	linked: str | None,
-	settings: Any,
-	*,
-	exclude: set[str],
-) -> None:
-	"""Add to bucket the keys that resolving one Link to linked reads, except those in exclude or already in bucket."""
-	if not linked:
-		return
-	try:
-		rule = _link_rule(settings, linked)
-	except _RuleError:
-		return
-	if not rule.identifier_fields and not rule.auto_create:
-		return
-	if not frappe.db.exists("DocType", linked):
-		return
-
-	linked_meta = frappe.get_meta(linked)
-	fieldnames = list(rule.identifier_fields)
-	if rule.auto_create:
-		fieldnames += [
-			docfield.fieldname
-			for docfield in linked_meta.fields
-			if docfield.reqd
-			and docfield.fieldtype in VALUE_FIELDTYPES
-			and _is_missing(docfield, rule.default_values.get(docfield.fieldname))
-		]
-	for fieldname in fieldnames:
-		key = rule.extracted_keys.get(fieldname, fieldname)
-		if key in exclude:
-			continue
-		spec = _key_spec(linked_meta, fieldname)
-		if key not in bucket:
-			bucket[key] = spec
-		elif bucket[key]["fieldtype"] != spec["fieldtype"]:
-			# Two linked fields read this key with different types, and one schema type cannot serve both. Text is used,
-			# and each link compares the text with its own field.
-			bucket[key] = {"fieldtype": "Data", "label": bucket[key]["label"], "options": None}
-
-
-def _key_spec(linked_meta: Meta, fieldname: str) -> dict[str, Any]:
-	"""Fieldtype, label and options of the linked field a key fills. A field that is not found has no fieldtype."""
-	docfield = linked_meta.get_field(fieldname)
-	if docfield is None:
-		return {"fieldtype": None, "label": fieldname, "options": None}
-	return {
-		"fieldtype": docfield.fieldtype,
-		"label": docfield.label or fieldname,
-		"options": docfield.options,
-	}

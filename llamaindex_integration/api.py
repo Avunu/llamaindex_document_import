@@ -1,11 +1,16 @@
 # Copyright (c) 2026, Avunu LLC and contributors
 # For license information, please see license.txt
 
+from typing import cast
+
 import frappe
 from frappe import _
 from frappe.utils import cint
 
 from llamaindex_integration import tasks
+from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+	LlamaDocumentLog,
+)
 
 LOG_DOCTYPE = "Llama Document Log"
 RETRYABLE_STATUSES = ("Failed", "Needs Review")
@@ -17,11 +22,12 @@ def retry_document_log(log_name: str) -> str:
 
 	Only System Manager may call this. Raises frappe.ValidationError when created_docname is already
 	set, so a retry never creates a second document, or when the status is neither Failed nor Needs
-	Review. Otherwise it increments retry_count, sets the status to Queued, and returns the job id
-	from tasks.enqueue_processing. The attempt number is the new retry_count, so the job id is new.
+	Review. Otherwise it increments retry_count, clears llama_file_id so the file is uploaded again, sets
+	the status to Queued, and returns the job id from tasks.enqueue_processing. The attempt number is the
+	new retry_count, so the job id is new.
 	"""
 	frappe.only_for("System Manager")
-	log = frappe.get_doc(LOG_DOCTYPE, log_name, for_update=True)
+	log = cast(LlamaDocumentLog, frappe.get_doc(LOG_DOCTYPE, log_name, for_update=True))
 
 	if log.created_docname:
 		frappe.throw(
@@ -39,6 +45,9 @@ def retry_document_log(log_name: str) -> str:
 		)
 
 	log.retry_count = cint(log.retry_count) + 1
+	# LlamaCloud may have expired the uploaded file, so the next stage that needs it uploads it again. Stored
+	# job ids stay: a retry waits for a job that is still running instead of paying for another.
+	log.llama_file_id = ""
 	log.set_status("Queued")
 	log.save()
-	return tasks.enqueue_processing(log.name, log.retry_count)
+	return tasks.enqueue_processing(log_name, log.retry_count)

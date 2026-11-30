@@ -10,6 +10,7 @@ a log whose attempt is no longer current, and of a log whose document already ex
 These tests commit their fixtures, because _record_failure rolls back the open transaction first.
 """
 
+from typing import cast
 from unittest.mock import patch
 
 import frappe
@@ -17,6 +18,9 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
 from llamaindex_integration import tasks
+from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+	LlamaDocumentLog,
+)
 
 LOG = "Llama Document Log"
 IS_ENQUEUED = "llamaindex_integration.tasks.is_job_enqueued"
@@ -35,7 +39,7 @@ class _LogFixtures(IntegrationTestCase):
 		).insert(ignore_permissions=True)
 		values = {"doctype": LOG, "status": status, "source_file": source.name, "retry_count": retry_count}
 		values.update(overrides)
-		name = frappe.get_doc(values).insert(ignore_permissions=True).name
+		name = cast(str, frappe.get_doc(values).insert(ignore_permissions=True).name)
 		frappe.db.commit()
 		return name
 
@@ -60,7 +64,7 @@ class TestFailStaleLogs(_LogFixtures):
 
 		tasks.fail_stale_logs()
 
-		log = frappe.get_doc(LOG, name)
+		log = cast(LlamaDocumentLog, frappe.get_doc(LOG, name))
 		self.assertEqual(log.status, "Failed")
 		self.assertEqual(log.error_traceback, tasks.STALE_MESSAGE)
 

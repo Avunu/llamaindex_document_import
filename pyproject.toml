@@ -8,9 +8,9 @@ license = { text = "MIT" }
 classifiers = ["License :: OSI Approved :: MIT License"]
 dynamic = ["version"]
 dependencies = [
-    "llama-cloud-services==0.6.94",
-    "pydantic>=2.8,!=2.10",
-    "rapidfuzz>=3.14.3,<4",
+	# Avunu/llamaindex-edi: the LlamaCloud client and the import's rules shared with the
+	# Odoo addon. It brings llama-cloud and rapidfuzz.
+	"llamaindex-edi>=0.1.1,<0.2",
 ]
 
 [build-system]
@@ -23,6 +23,10 @@ build-backend = "flit_core.buildapi"
 
 [tool.bench.frappe-dependencies]
 frappe = ">=16.0.0,<17.0.0"
+
+# llamaindex-edi from a release tag until it is on PyPI.
+[tool.uv.sources]
+llamaindex-edi = { git = "https://github.com/Avunu/llamaindex-edi", tag = "v0.1.1" }
 
 [tool.ruff]
 line-length = 110

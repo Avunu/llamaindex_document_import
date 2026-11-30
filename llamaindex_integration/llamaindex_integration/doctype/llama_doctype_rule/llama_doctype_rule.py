@@ -7,16 +7,10 @@ import frappe
 from frappe import _
 from frappe.model import table_fields
 from frappe.model.document import Document
+from llamaindex_edi.values import KEY_FIELDTYPES, RECONCILIATION_FIELDTYPES, parse_duplicate_key_fields
 
 from llamaindex_integration.services import schema_builder
-from llamaindex_integration.services.document_creator import (
-	KEY_FIELDTYPES,
-	parse_default_values,
-	parse_duplicate_key_fields,
-)
-
-# Fieldtypes a reconciliation total can be read from. Frappe counts Check as numeric, but a checkbox is not a total.
-RECONCILIATION_FIELDTYPES = ("Currency", "Float", "Int", "Long Int", "Percent")
+from llamaindex_integration.services.document_creator import parse_default_values
 
 
 class LlamaDocTypeRule(Document):
@@ -137,7 +131,7 @@ class LlamaDocTypeRule(Document):
 					self.reconciliation_field,
 					self.target_doctype,
 					docfield.fieldtype,
-					", ".join(RECONCILIATION_FIELDTYPES),
+					", ".join(sorted(RECONCILIATION_FIELDTYPES)),
 				),
 				exc=frappe.ValidationError,
 			)

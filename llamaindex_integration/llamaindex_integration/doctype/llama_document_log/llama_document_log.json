@@ -20,7 +20,10 @@
   "resolution_notes",
   "error_traceback",
   "retry_count",
-  "content_hash"
+  "content_hash",
+  "llama_file_id",
+  "classify_job_id",
+  "extract_job_id"
  ],
  "fields": [
   {
@@ -123,13 +126,34 @@
    "fieldtype": "Data",
    "label": "Content Hash",
    "read_only": 1
+  },
+  {
+   "description": "The uploaded source file. Cleared on Retry Ingestion, so a file the service has expired is uploaded again.",
+   "fieldname": "llama_file_id",
+   "fieldtype": "Data",
+   "label": "LlamaCloud File ID",
+   "read_only": 1
+  },
+  {
+   "description": "Set while a classify job is running. A retry waits for this job instead of starting another.",
+   "fieldname": "classify_job_id",
+   "fieldtype": "Data",
+   "label": "Classify Job ID",
+   "read_only": 1
+  },
+  {
+   "description": "Set while an extract job is running. A retry waits for this job instead of starting another.",
+   "fieldname": "extract_job_id",
+   "fieldtype": "Data",
+   "label": "Extract Job ID",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 0,
  "is_submittable": 0,
  "links": [],
- "modified": "2026-11-23 00:00:00.000000",
+ "modified": "2026-11-24 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "LlamaIndex Integration",
  "name": "Llama Document Log",
