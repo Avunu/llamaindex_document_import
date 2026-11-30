@@ -1780,8 +1780,8 @@ wheels = [
 
 [[package]]
 name = "llamaindex-edi"
-version = "0.1.1"
-source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.1.1#75aeaaa2e8b4906546873edabe6dade0fd12886f" }
+version = "0.2.0"
+source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.2.0#e237fcba5ba2e2561439cad7fb4c63346a8d97ff" }
 dependencies = [
     { name = "llama-cloud" },
     { name = "rapidfuzz" },
@@ -1795,7 +1795,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "llamaindex-edi", git = "https://github.com/Avunu/llamaindex-edi?tag=v0.1.1" }]
+requires-dist = [{ name = "llamaindex-edi", git = "https://github.com/Avunu/llamaindex-edi?tag=v0.2.0" }]
 
 [[package]]
 name = "llamaindex-integration-bench"
