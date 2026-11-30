@@ -24,13 +24,13 @@ from unittest import mock
 import frappe
 from frappe.core.doctype.role.role import Role
 from frappe.tests import IntegrationTestCase
-from llamaindex_edi.matching import fuzzy_title_allowed
+from llamaindex_edi.matching import FUZZY_ROW_CAP, fuzzy_title_allowed
+from llamaindex_edi.resolver import _match_link
 
-from llamaindex_integration.services import entity_resolver
 from llamaindex_integration.services.entity_resolver import (
-	FUZZY_ROW_CAP,
+	BACKEND,
+	FrappeResolverBackend,
 	Resolution,
-	_match_link,
 	match_keys,
 	resolve_entities,
 )
@@ -199,12 +199,12 @@ class TestEntityResolver(IntegrationTestCase):
 		rules = _settings(_rule("User", fuzzy=1))
 		extracted = {"allocated_to": "Resolver Person Alph"}
 
-		with mock.patch.object(entity_resolver, "_active_count", return_value=FUZZY_ROW_CAP + 1):
+		with mock.patch.object(FrappeResolverBackend, "count", return_value=FUZZY_ROW_CAP + 1):
 			res = resolve_entities("ToDo", extracted, rules)
 		self.assertNotIn("allocated_to", res.values)
 		self.assertTrue(res.needs_review)
 
-		with mock.patch.object(entity_resolver, "_active_count", return_value=FUZZY_ROW_CAP):
+		with mock.patch.object(FrappeResolverBackend, "count", return_value=FUZZY_ROW_CAP):
 			res = resolve_entities("ToDo", extracted, rules)
 		self.assertEqual(res.values.get("allocated_to"), self.person)
 
@@ -518,6 +518,7 @@ class TestMatchKeys(IntegrationTestCase):
 		key = next(iter(match_keys(MATCH_TARGET, settings)[""]))
 		res = Resolution()
 		name = _match_link(
+			BACKEND,
 			"Note",
 			"Unknown Note Qq",
 			settings,
