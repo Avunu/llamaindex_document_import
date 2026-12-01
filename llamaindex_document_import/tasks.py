@@ -181,7 +181,8 @@ class FrappePipelineBackend:
 
 	def commit(self, doc: Any) -> None:
 		doc.save(ignore_permissions=True)
-		frappe.db.commit()
+		# A checkpoint: each paid LlamaCloud step is committed as soon as it is done (llamaindex_edi.pipeline).
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def rollback(self, doc: Any) -> Any:
 		frappe.db.rollback()
@@ -231,7 +232,8 @@ class FrappePipelineBackend:
 	def forget_job(self, doc: Any, fieldname: str) -> None:
 		frappe.db.rollback()
 		frappe.db.set_value(LOG_DOCTYPE, doc.name, fieldname, None, update_modified=False)
-		frappe.db.commit()
+		# A checkpoint: each paid LlamaCloud step is committed as soon as it is done (llamaindex_edi.pipeline).
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		doc.set(fieldname, "")
 
 	def target_backend(self, doc: Any, settings: Any) -> FrappeResolverBackend:
@@ -342,7 +344,8 @@ class FrappePipelineBackend:
 			return False
 		log.set_status("Failed", error=message)
 		log.save(ignore_permissions=True)
-		frappe.db.commit()
+		# A checkpoint: each paid LlamaCloud step is committed as soon as it is done (llamaindex_edi.pipeline).
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		return True
 
 

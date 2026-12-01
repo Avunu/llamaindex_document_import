@@ -41,14 +41,16 @@ class _LogFixtures(IntegrationTestCase):
 		values = {"doctype": LOG, "status": status, "source_file": source.name, "retry_count": retry_count}
 		values.update(overrides)
 		name = cast(str, frappe.get_doc(values).insert(ignore_permissions=True).name)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 		return name
 
 	def _age(self, name: str, seconds: int) -> None:
 		"""Make the log look as if it last changed `seconds` ago."""
 		stamp = add_to_date(now_datetime(), seconds=-seconds)
 		frappe.db.set_value(LOG, name, "modified", stamp, update_modified=False)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 	def _status(self, name: str) -> str:
 		return frappe.db.get_value(LOG, name, "status")

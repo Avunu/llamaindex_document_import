@@ -160,7 +160,8 @@ class _PipelineTestCase(IntegrationTestCase):
 		self.target.insert(ignore_permissions=True)
 		self.create = self.enterContext(patch(CREATE_PATH, return_value=self.target.name))
 		self.attach = self.enterContext(patch(ATTACH_PATH, return_value="FILE-COPY"))
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 	def _make_log(self, *, file_name=None, content=None, **fields):
 		source = frappe.get_doc(
@@ -174,7 +175,8 @@ class _PipelineTestCase(IntegrationTestCase):
 		log = frappe.get_doc(
 			{"doctype": LOG, "status": "Queued", "source_file": source.name, **fields}
 		).insert(ignore_permissions=True)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 		return log
 
 	def _process(self, log_name):
@@ -458,7 +460,8 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		).insert(ignore_permissions=True)
 		log.source_communication = comm.name
 		log.save(ignore_permissions=True)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 		log = self._process(log.name)
 
@@ -670,7 +673,8 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		).insert(ignore_permissions=True)
 		log.source_communication = comm.name
 		log.save(ignore_permissions=True)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 		log = self._process(log.name)
 
@@ -845,7 +849,8 @@ class TestFileLevelDuplicate(_PipelineTestCase):
 		earlier_doc = self._todo("Deleted copy")
 		self._earlier_log(content, earlier_doc.name)
 		frappe.delete_doc("ToDo", earlier_doc.name, force=True, ignore_permissions=True)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 		name = self._make_log(content=content).name
 
 		log = self._process(name)

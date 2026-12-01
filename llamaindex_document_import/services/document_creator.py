@@ -392,7 +392,8 @@ def attach_source_file(source_file: str, target_doctype: str, target_name: str) 
 	email_ingestion, so the hook does not run again for it.
 	"""
 	previous_user = frappe.session.user
-	frappe.set_user("Administrator")
+	# Administrator reads a private source File the job user may not; the user is restored in finally.
+	frappe.set_user("Administrator")  # nosemgrep: frappe-setuser
 	try:
 		source = cast(File, frappe.get_doc("File", source_file))
 		if _uses_file_association():
@@ -405,4 +406,5 @@ def attach_source_file(source_file: str, target_doctype: str, target_name: str) 
 		)
 		return attachment.name
 	finally:
-		frappe.set_user(previous_user)
+		# Back to the job user, whatever happened.
+		frappe.set_user(previous_user)  # nosemgrep: frappe-setuser

@@ -3,7 +3,7 @@
 
 frappe.ui.form.on("Llama Document Log", {
 	refresh(frm) {
-		if (frm.is_new() || !["Failed", "Needs Review"].includes(frm.doc.status)) {
+		if (frm.is_new() || !["Failed", "Needs Review"].includes(String(frm.doc.status))) {
 			return;
 		}
 		frm.add_custom_button(__("Retry Ingestion"), () => {
