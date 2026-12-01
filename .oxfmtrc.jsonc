@@ -10,7 +10,7 @@
 	"printWidth": 110,
 	"ignorePatterns": [
 		// frappe's exporter writes every JSON under the package and rewrites it on export
-		"llamaindex_integration/**/*.json",
+		"llamaindex_document_import/**/*.json",
 		"nix/**",
 		"docs-site/**",
 		"docs/screenshots/**",

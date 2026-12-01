@@ -13,10 +13,10 @@ from frappe.core.doctype.file.file import File
 from frappe.model.document import Document
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.services.email_ingestion import handle_incoming_email_attachment
+from llamaindex_document_import.services.email_ingestion import handle_incoming_email_attachment
 
-ENQUEUE = "llamaindex_integration.tasks.enqueue_processing"
-GET_SETTINGS = "llamaindex_integration.services.email_ingestion.get_settings"
+ENQUEUE = "llamaindex_document_import.tasks.enqueue_processing"
+GET_SETTINGS = "llamaindex_document_import.services.email_ingestion.get_settings"
 LOG = "Llama Document Log"
 ALLOWED_EXTENSIONS = "pdf,png,jpg,jpeg,docx,xlsx"
 RULE_DOCTYPE = "ToDo"

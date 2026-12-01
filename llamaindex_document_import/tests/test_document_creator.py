@@ -26,10 +26,10 @@ from frappe.desk.doctype.todo.todo import ToDo
 from frappe.model.document import Document
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.llamaindex_integration.doctype.llama_doctype_rule.llama_doctype_rule import (
+from llamaindex_document_import.llamaindex_integration.doctype.llama_doctype_rule.llama_doctype_rule import (
 	LlamaDocTypeRule,
 )
-from llamaindex_integration.services.document_creator import (
+from llamaindex_document_import.services.document_creator import (
 	KEY_SKIPPED_NOTE,
 	MISSING_COMPUTED_TOTAL_NOTE,
 	MISSING_TOTAL_NOTE,
@@ -44,10 +44,10 @@ from llamaindex_integration.services.document_creator import (
 	create_draft_document,
 	parse_default_values,
 )
-from llamaindex_integration.services.entity_resolver import Resolution
-from llamaindex_integration.tests import MINIMAL_PDF
+from llamaindex_document_import.services.entity_resolver import Resolution
+from llamaindex_document_import.tests import MINIMAL_PDF
 
-MODULE = "llamaindex_integration.services.document_creator"
+MODULE = "llamaindex_document_import.services.document_creator"
 PURCHASE_INVOICE = "Purchase Invoice"
 TEST_AMOUNT = "llamaindex_test_amount"
 TEST_AMOUNT_CUSTOM_FIELD = f"ToDo-{TEST_AMOUNT}"

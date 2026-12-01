@@ -7,8 +7,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from llamaindex_integration import tasks
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import import tasks
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
 

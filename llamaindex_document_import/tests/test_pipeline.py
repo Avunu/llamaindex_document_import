@@ -22,11 +22,11 @@ from frappe.desk.doctype.todo.todo import ToDo
 from frappe.tests import IntegrationTestCase
 from llamaindex_edi import client as llama_client
 
-from llamaindex_integration import tasks
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import import tasks
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
-from llamaindex_integration.tests import MINIMAL_PDF
+from llamaindex_document_import.tests import MINIMAL_PDF
 
 LOG = "Llama Document Log"
 EMAIL_ID = "llama-pipeline-test@example.com"

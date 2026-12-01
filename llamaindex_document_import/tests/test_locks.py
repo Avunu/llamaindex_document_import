@@ -14,7 +14,7 @@ import frappe
 import redis
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.services.locks import LockTimeoutError, cache, create_lock, lock_key
+from llamaindex_document_import.services.locks import LockTimeoutError, cache, create_lock, lock_key
 
 
 class TestLockKey(IntegrationTestCase):

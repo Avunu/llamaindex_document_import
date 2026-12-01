@@ -6,12 +6,12 @@
 	"packages": {
 		".": {
 			"release-type": "node",
-			"package-name": "llamaindex-integration",
+			"package-name": "llamaindex-document-import",
 			"changelog-path": "CHANGELOG.md",
 			"extra-files": [
 				{
 					"type": "generic",
-					"path": "llamaindex_integration/__init__.py"
+					"path": "llamaindex_document_import/__init__.py"
 				}
 			]
 		}

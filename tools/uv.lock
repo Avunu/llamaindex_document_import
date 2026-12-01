@@ -474,7 +474,7 @@ wheels = [
 ]
 
 [[package]]
-name = "llamaindex-integration-tools"
+name = "llamaindex-document-import-tools"
 version = "0"
 source = { virtual = "." }
 dependencies = [

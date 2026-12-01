@@ -27,7 +27,7 @@ from frappe.tests import IntegrationTestCase
 from llamaindex_edi.matching import FUZZY_ROW_CAP, fuzzy_title_allowed
 from llamaindex_edi.resolver import _match_link
 
-from llamaindex_integration.services.entity_resolver import (
+from llamaindex_document_import.services.entity_resolver import (
 	BACKEND,
 	FrappeResolverBackend,
 	Resolution,

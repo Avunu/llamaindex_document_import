@@ -18,13 +18,13 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 from llamaindex_edi import pipeline
 
-from llamaindex_integration import tasks
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import import tasks
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
 
 LOG = "Llama Document Log"
-IS_ENQUEUED = "llamaindex_integration.tasks.is_job_enqueued"
+IS_ENQUEUED = "llamaindex_document_import.tasks.is_job_enqueued"
 
 
 class _LogFixtures(IntegrationTestCase):

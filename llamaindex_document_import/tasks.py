@@ -29,15 +29,15 @@ from llamaindex_edi.pipeline import FILE_LOCK_PREFIX
 from llamaindex_edi.resolver import Resolution
 from llamaindex_edi.values import parse_duplicate_key_fields
 
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
-from llamaindex_integration.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
+from llamaindex_document_import.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
 	get_settings,
 )
-from llamaindex_integration.services import document_creator, locks
-from llamaindex_integration.services.entity_resolver import BACKEND as RESOLVER_BACKEND
-from llamaindex_integration.services.entity_resolver import FrappeResolverBackend
+from llamaindex_document_import.services import document_creator, locks
+from llamaindex_document_import.services.entity_resolver import BACKEND as RESOLVER_BACKEND
+from llamaindex_document_import.services.entity_resolver import FrappeResolverBackend
 
 __all__ = [
 	"FILE_LOCK_PREFIX",
@@ -48,7 +48,7 @@ __all__ = [
 ]
 
 LOG_DOCTYPE = "Llama Document Log"
-JOB_PATH = "llamaindex_integration.tasks.process_document_log"
+JOB_PATH = "llamaindex_document_import.tasks.process_document_log"
 # Waiting for both LlamaCloud jobs stays under it.
 JOB_TIMEOUT_S = 1500
 SAVEPOINT = "llama_doc_creation"

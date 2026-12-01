@@ -15,10 +15,10 @@ from unittest import mock
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
+from llamaindex_document_import.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
 	LlamaIndexSettings,
 )
-from llamaindex_integration.services.schema_builder import (
+from llamaindex_document_import.services.schema_builder import (
 	RECONCILIATION_DESCRIPTION,
 	SchemaError,
 	build_json_schema_for_doctype,

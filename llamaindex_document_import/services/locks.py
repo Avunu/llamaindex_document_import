@@ -60,7 +60,7 @@ def _acquire(
 			acquired = client.set(key, token, nx=True, ex=ttl_s)
 		except (redis.ConnectionError, redis.TimeoutError) as exc:
 			# Only the exception class is logged. "from None" keeps the redis error out of the traceback.
-			frappe.logger("llamaindex_integration").warning(
+			frappe.logger("llamaindex_document_import").warning(
 				f"lock acquire failed key={key} error={type(exc).__name__}"
 			)
 			raise LockTimeoutError(
@@ -79,7 +79,7 @@ def _release(client: Any, key: str, token: str) -> None:
 		client.register_script(_RELEASE_SCRIPT)(keys=[key], args=[token])
 	except Exception as exc:
 		# Only the exception class is logged. The key is kept, so the lock expires after its ttl.
-		frappe.logger("llamaindex_integration").warning(
+		frappe.logger("llamaindex_document_import").warning(
 			f"lock release failed key={key} error={type(exc).__name__}"
 		)
 
