@@ -236,13 +236,15 @@ class _PipelineCase(IntegrationTestCase):
 		_configure_settings(
 			_ensure_email_account(), self.rule, bypass_rule_validation=self.bypass_rule_validation
 		)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 	def tearDown(self):
 		# setUp commits its rule and enables the shared Single, and that commit outlives the test. Undo it here, so no
 		# later test loads this rule.
 		_restore_settings()
-		frappe.db.commit()
+		# Undo the committed setup, so no later test loads it.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 		super().tearDown()
 
 	def _run_document(self, data: dict, *, content: bytes | None = None) -> LlamaDocumentLog:
@@ -267,7 +269,8 @@ class _PipelineCase(IntegrationTestCase):
 				"email_subject": "Document",
 			}
 		).insert(ignore_permissions=True)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 		log_name = cast(str, log.name)
 		tasks.process_document_log(log_name)
@@ -350,7 +353,8 @@ class TestVendorInvoicePipeline(_PipelineCase):
 		self.supplier = _ensure_supplier()
 		_ensure_price_list()
 		self.item = _ensure_item()
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 	def test_vendor_invoice_becomes_draft_purchase_invoice_with_source_file(self):
 		invoice = {**SAMPLE_INVOICE, "bill_no": _bill_no()}
@@ -398,7 +402,8 @@ class TestVendorInvoicePipeline(_PipelineCase):
 		first = self._run_document({**SAMPLE_INVOICE, "bill_no": bill_no}, content=content)
 		self.assertEqual(first.status, "Completed", first.error_traceback)
 		frappe.db.set_value("Purchase Invoice", first.created_docname, "docstatus", 2)
-		frappe.db.commit()
+		# The code under test commits and rolls back on its own, so what it reads must be committed.
+		frappe.db.commit()  # nosemgrep: frappe-nix-test-commit
 
 		second = self._run_document({**SAMPLE_INVOICE, "bill_no": bill_no}, content=content)
 
