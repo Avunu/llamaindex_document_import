@@ -23,12 +23,13 @@ from frappe.core.doctype.file.utils import get_content_hash
 from frappe.desk.doctype.todo.todo import ToDo
 from frappe.tests import IntegrationTestCase
 from llamaindex_edi import client as llama_client
+from llamaindex_edi import pipeline, resolver
 
 from llamaindex_integration import tasks
 from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
-from llamaindex_integration.services import document_creator, entity_resolver, locks
+from llamaindex_integration.services import document_creator, locks
 from llamaindex_integration.services.entity_resolver import Resolution
 from llamaindex_integration.services.locks import LockTimeoutError
 from llamaindex_integration.tests import MINIMAL_PDF
@@ -47,16 +48,16 @@ START_EXTRACT_PATH = "llamaindex_edi.client.start_extract"
 # self.classify and self.extract are the waits, so "not called" still means "not classified" or "not extracted".
 CLASSIFY_PATH = "llamaindex_edi.client.wait_classify"
 EXTRACT_PATH = "llamaindex_edi.client.wait_extract"
-BUILD_SCHEMA_PATH = "llamaindex_integration.services.schema_builder.build_json_schema_for_doctype"
-PARSE_FIELDS_PATH = "llamaindex_integration.services.schema_builder.parse_included_fields"
-RESOLVE_PATH = "llamaindex_integration.services.entity_resolver.resolve_entities"
+BUILD_SCHEMA_PATH = "llamaindex_edi.schema.build_json_schema_for_doctype"
+PARSE_FIELDS_PATH = "llamaindex_edi.schema.parse_included_fields"
+RESOLVE_PATH = "llamaindex_edi.resolver.resolve_entities"
 CREATE_PATH = "llamaindex_integration.services.document_creator.create_draft_document"
 ATTACH_PATH = "llamaindex_integration.services.document_creator.attach_source_file"
 
 # The real lock. _record_lock_and_commits wraps it, so the lock still works while the spy records it.
 REAL_CREATE_LOCK = locks.create_lock
 # The real resolver and creator, for the tests that check what reaches the draft.
-REAL_RESOLVE = entity_resolver.resolve_entities
+REAL_RESOLVE = resolver.resolve_entities
 REAL_CREATE = document_creator.create_draft_document
 
 
@@ -235,7 +236,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		self.assertEqual(self.start_classify.call_args.args[2], "dfl-test")
 		self.classify.assert_called_once_with("test-key", "cls-test", timeout_s=300)
 		self.build_schema.assert_called_once_with(
-			"ToDo", ["description"], reconciliation_field=None, match_keys={}
+			tasks.RESOLVER_BACKEND, "ToDo", ["description"], reconciliation_field=None, match_keys={}
 		)
 		self.start_extract.assert_called_once_with("test-key", _schema(["description"]), "dfl-test")
 		self.extract.assert_called_once_with("test-key", "ext-test", timeout_s=900)
@@ -274,7 +275,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 
 		self.assertEqual(log.status, "Completed")
 		self.build_schema.assert_called_once_with(
-			"ToDo", ["description"], reconciliation_field="amount", match_keys={}
+			tasks.RESOLVER_BACKEND, "ToDo", ["description"], reconciliation_field="amount", match_keys={}
 		)
 		self.assertEqual(self.create.call_args.kwargs["default_values"], {"priority": "High"})
 		self.assertEqual(self.create.call_args.kwargs["reconciliation_field"], "amount")
@@ -363,7 +364,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 
 		self.classify.assert_called_once()
 		self.extract.assert_called_once()
-		self.assertEqual(self.resolve.call_args.args[1], SAMPLE_DATA)
+		self.assertEqual(self.resolve.call_args.args[2], SAMPLE_DATA)
 		self.assertEqual(log.detected_doctype, "ToDo")
 
 	def test_extraction_skipped_when_raw_json_already_stored(self):
@@ -378,7 +379,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 
 		self.classify.assert_not_called()
 		self.extract.assert_not_called()
-		self.assertEqual(self.resolve.call_args.args[1], stored)
+		self.assertEqual(self.resolve.call_args.args[2], stored)
 		self.assertEqual(log.status, "Completed")
 
 	def test_sender_email_is_passed_to_the_resolver(self):
@@ -402,7 +403,9 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		# The paid extraction is committed right after it returns, so a retry does not extract the file again.
 		name = self._make_log().name
 
-		with patch.object(tasks, "_fill_content_hash", side_effect=frappe.ValidationError("boom")):
+		with patch.object(
+			tasks.FrappePipelineBackend, "source_hash", side_effect=frappe.ValidationError("boom")
+		):
 			failed = self._process(name)
 		self.assertEqual(failed.status, "Failed")
 		self.assertTrue(failed.raw_extracted_json)
@@ -599,7 +602,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 		log = self._process(name)
 
 		self.extract.assert_not_called()
-		self.assertEqual(self.resolve.call_args.args[1], SAMPLE_DATA)
+		self.assertEqual(self.resolve.call_args.args[2], SAMPLE_DATA)
 		self.assertEqual(log.status, "Completed")
 
 	def test_keys_outside_the_schema_are_dropped_before_resolution(self):
@@ -609,7 +612,7 @@ class TestProcessDocumentLog(_PipelineTestCase):
 
 		self._process(self._make_log().name)
 
-		self.assertEqual(self.resolve.call_args.args[1], {"description": "Vendor invoice"})
+		self.assertEqual(self.resolve.call_args.args[2], {"description": "Vendor invoice"})
 
 	def test_mandatory_error_goes_to_needs_review_with_the_reason(self):
 		# An unmatched link is flagged by the resolver, and insert then fails on a reqd field left blank.
@@ -762,10 +765,10 @@ class TestLlamaCloudJobs(_PipelineTestCase):
 		rules = [llama_client.Rule(doctype="ToDo", description="Follow-up request")]
 		edited = [llama_client.Rule(doctype="ToDo", description="A request to follow up with a vendor")]
 
-		first = tasks._classify_transaction_id(log, rules)
+		first = pipeline.classify_transaction_id(tasks.BACKEND.scope(log), rules)
 
-		self.assertEqual(first, tasks._classify_transaction_id(log, list(rules)))
-		self.assertNotEqual(first, tasks._classify_transaction_id(log, edited))
+		self.assertEqual(first, pipeline.classify_transaction_id(tasks.BACKEND.scope(log), list(rules)))
+		self.assertNotEqual(first, pipeline.classify_transaction_id(tasks.BACKEND.scope(log), edited))
 		self.assertTrue(first.startswith(f"{frappe.local.site}:{log.name}:"))
 
 		self._process(log.name)

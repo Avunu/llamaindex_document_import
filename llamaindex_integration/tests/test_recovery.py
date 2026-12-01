@@ -4,10 +4,10 @@
 """Tests for the recovery paths in tasks.py.
 
 The stale-log sweep fails a non-terminal log that stopped without a terminal status (a killed worker, or a
-Queued log whose job never reached RQ), so Retry Ingestion works. _record_failure keeps the stored state of
+Queued log whose job never reached RQ), so Retry Ingestion works. pipeline.record_failure keeps the stored state of
 a log whose attempt is no longer current, and of a log whose document already exists.
 
-These tests commit their fixtures, because _record_failure rolls back the open transaction first.
+These tests commit their fixtures, because pipeline.record_failure rolls back the open transaction first.
 """
 
 from typing import cast
@@ -16,6 +16,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
+from llamaindex_edi import pipeline
 
 from llamaindex_integration import tasks
 from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
@@ -120,7 +121,9 @@ class TestRecordFailureKeepsStoredState(_LogFixtures):
 		)
 		name = self._make_log("Completed", created_doctype="ToDo", created_docname=target.name)
 
-		tasks._record_failure(name, RuntimeError("after commit"), retry=False)
+		pipeline.record_failure(
+			tasks.BACKEND, frappe.get_doc(LOG, name), RuntimeError("after commit"), retry=False
+		)
 
 		self.assertEqual(self._status(name), "Completed")
 		self.assertEqual(frappe.db.get_value(LOG, name, "created_docname"), target.name)
@@ -128,7 +131,9 @@ class TestRecordFailureKeepsStoredState(_LogFixtures):
 	def test_superseded_attempt_failure_does_not_overwrite_the_newer_attempt(self):
 		name = self._make_log("Queued", retry_count=1)
 
-		tasks._record_failure(name, RuntimeError("from attempt 0"), retry=True, attempt=0)
+		pipeline.record_failure(
+			tasks.BACKEND, frappe.get_doc(LOG, name), RuntimeError("from attempt 0"), retry=True, attempt=0
+		)
 
 		self.assertEqual(self._status(name), "Queued")
 		self.assertEqual(frappe.db.get_value(LOG, name, "retry_count"), 1)

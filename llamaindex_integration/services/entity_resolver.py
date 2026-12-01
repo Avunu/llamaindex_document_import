@@ -21,11 +21,7 @@ from llamaindex_edi.resolver import RecordWritten, Resolution
 
 from llamaindex_integration.services.schema_builder import FrappeBackend
 
-__all__ = ["FrappeResolverBackend", "LinkedWriteError", "Resolution", "match_keys", "resolve_entities"]
-
-
-class LinkedWriteError(frappe.ValidationError):
-	"""A linked record was written and then failed, so the draft cannot be kept without it."""
+__all__ = ["FrappeResolverBackend", "Resolution", "match_keys", "resolve_entities"]
 
 
 class FrappeResolverBackend(FrappeBackend):
