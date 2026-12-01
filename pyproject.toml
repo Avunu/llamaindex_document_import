@@ -1,5 +1,5 @@
 [project]
-name = "llamaindex_integration"
+name = "llamaindex_document_import"
 authors = [{ name = "Avunu LLC", email = "mail@avu.nu" }]
 description = "Ingest documents from a monitored email account into ERPNext as draft transactions, using LlamaCloud"
 requires-python = ">=3.14"
@@ -51,7 +51,7 @@ frappe-major = 16
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["llamaindex_integration"]
+include = ["llamaindex_document_import"]
 
 [tool.ty.terminal]
 error-on-warning = true

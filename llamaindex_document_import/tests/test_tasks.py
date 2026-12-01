@@ -25,23 +25,23 @@ from frappe.tests import IntegrationTestCase
 from llamaindex_edi import client as llama_client
 from llamaindex_edi import pipeline, resolver
 
-from llamaindex_integration import tasks
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import import tasks
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
-from llamaindex_integration.services import document_creator, locks
-from llamaindex_integration.services.entity_resolver import Resolution
-from llamaindex_integration.services.locks import LockTimeoutError
-from llamaindex_integration.tests import MINIMAL_PDF
+from llamaindex_document_import.services import document_creator, locks
+from llamaindex_document_import.services.entity_resolver import Resolution
+from llamaindex_document_import.services.locks import LockTimeoutError
+from llamaindex_document_import.tests import MINIMAL_PDF
 
 LOG = "Llama Document Log"
 SAMPLE_DATA = {"description": "Follow up with the vendor"}
 SAVEPOINT = "llama_doc_creation"
 LOCK_NAME = "llama-create:ToDo"
 
-SETTINGS_PATH = "llamaindex_integration.tasks.get_settings"
-ENQUEUE_PATH = "llamaindex_integration.tasks.enqueue_processing"
-LOCK_PATH = "llamaindex_integration.services.locks.create_lock"
+SETTINGS_PATH = "llamaindex_document_import.tasks.get_settings"
+ENQUEUE_PATH = "llamaindex_document_import.tasks.enqueue_processing"
+LOCK_PATH = "llamaindex_document_import.services.locks.create_lock"
 UPLOAD_PATH = "llamaindex_edi.client.upload"
 START_CLASSIFY_PATH = "llamaindex_edi.client.start_classify"
 START_EXTRACT_PATH = "llamaindex_edi.client.start_extract"
@@ -51,8 +51,8 @@ EXTRACT_PATH = "llamaindex_edi.client.wait_extract"
 BUILD_SCHEMA_PATH = "llamaindex_edi.schema.build_json_schema_for_doctype"
 PARSE_FIELDS_PATH = "llamaindex_edi.schema.parse_included_fields"
 RESOLVE_PATH = "llamaindex_edi.resolver.resolve_entities"
-CREATE_PATH = "llamaindex_integration.services.document_creator.create_draft_document"
-ATTACH_PATH = "llamaindex_integration.services.document_creator.attach_source_file"
+CREATE_PATH = "llamaindex_document_import.services.document_creator.create_draft_document"
+ATTACH_PATH = "llamaindex_document_import.services.document_creator.attach_source_file"
 
 # The real lock. _record_lock_and_commits wraps it, so the lock still works while the spy records it.
 REAL_CREATE_LOCK = locks.create_lock
@@ -202,7 +202,7 @@ class TestEnqueueProcessing(IntegrationTestCase):
 
 		self.assertEqual(job_id, "llama-log-LLAMA-2026-00001-a2")
 		enqueue.assert_called_once_with(
-			"llamaindex_integration.tasks.process_document_log",
+			"llamaindex_document_import.tasks.process_document_log",
 			queue="long",
 			timeout=1500,
 			job_id="llama-log-LLAMA-2026-00001-a2",

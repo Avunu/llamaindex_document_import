@@ -19,7 +19,7 @@ from frappe.query_builder.functions import Lower
 from llamaindex_edi import resolver
 from llamaindex_edi.resolver import RecordWritten, Resolution
 
-from llamaindex_integration.services.schema_builder import FrappeBackend
+from llamaindex_document_import.services.schema_builder import FrappeBackend
 
 __all__ = ["FrappeResolverBackend", "Resolution", "match_keys", "resolve_entities"]
 

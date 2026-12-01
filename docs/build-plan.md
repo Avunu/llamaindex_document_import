@@ -1,5 +1,7 @@
 # Build plan: llamaindex_integration
 
+The app is now `llamaindex_document_import` (renamed in December 2026, matching the Odoo addon of the same name). This plan keeps the old name where it records what was built; the module name, _LlamaIndex Integration_, did not change.
+
 Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. SDK paths are relative to the installed `llama_cloud_services`, `llama_cloud` and `rapidfuzz` packages. "Reported" means taken from a report and not re-read by me. The build spec is not part of this repo.
 
 ## 1. Verified facts
@@ -109,7 +111,7 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 
 **3.10 Naming.** `app_title` and modules.txt entry are "LlamaIndex Integration". The module folder is `llamaindex_integration`. Doctype folders are `llamaindex_settings`, `llama_doctype_rule`, and `llama_document_log`. Classes are `LlamaIndexSettings`, `LlamaDocTypeRule`, and `LlamaDocumentLog`. JSON `module` is "LlamaIndex Integration".
 
-**3.11 Tests.** Pure modules get site-free tests (`python -m unittest`). Doc-backed tests use `IntegrationTestCase` on test_site via `bench --site test_site run-tests --app llamaindex_integration`. Never use FRAPPE_SITE.
+**3.11 Tests.** Pure modules get site-free tests (`python -m unittest`). Doc-backed tests use `IntegrationTestCase` on test_site via `bench --site test_site run-tests --app llamaindex_document_import`. Never use FRAPPE_SITE.
 
 **3.12 SDK version.** Stay on 0.6.94 behind the seam. Revisit if the maintainer requires llama-cloud>=1.0 (question 4).
 
@@ -135,14 +137,14 @@ Path prefixes: `frappe/` is the Frappe package and `bench/` is the bench root. S
 apps/llamaindex_integration/
   pyproject.toml  README.md  license.txt  .editorconfig  .gitignore
   .pre-commit-config.yaml   (frappe-nix managed; do not hand-edit)
-  llamaindex_integration/
+  llamaindex_document_import/
     __init__.py            (__version__ with x-release-please markers)
     hooks.py  modules.txt  patches.txt  patches/__init__.py
     api.py  tasks.py
     services/
       __init__.py  email_ingestion.py  schema_builder.py  llama_client.py
       entity_resolver.py  document_creator.py
-    llamaindex_integration/
+    llamaindex_document_import/
       __init__.py
       doctype/
         llamaindex_settings/   {__init__.py, llamaindex_settings.json, llamaindex_settings.py}
@@ -217,7 +219,7 @@ apps/llamaindex_integration/
   - Resolver/Creator workstream owns `entity_resolver.py`, `document_creator.py`, and their tests.
   - Ingestion workstream owns `services/email_ingestion.py`, `api.py`, `hooks.py`, and their tests.
 - **Step 3 (after Steps 1 and 2):** Pipeline workstream owns `tasks.py` and `tests/test_pipeline.py`.
-- **Step 4 (Lead, sequential):** resolve the lock in a scratch copy first (`uv lock --dry-run`; flag existence unverified). If it conflicts, add an override in root `[tool.uv] override-dependencies` (reported pyproject.toml:42-69). Then `update-deps`, commit `uv.lock` and `sites/apps.json`, `bench --site test_site install-app`, and `bench --site test_site run-tests --app llamaindex_integration`.
+- **Step 4 (Lead, sequential):** resolve the lock in a scratch copy first (`uv lock --dry-run`; flag existence unverified). If it conflicts, add an override in root `[tool.uv] override-dependencies` (reported pyproject.toml:42-69). Then `update-deps`, commit `uv.lock` and `sites/apps.json`, `bench --site test_site install-app`, and `bench --site test_site run-tests --app llamaindex_document_import`.
 - **Tooling:** use the PATH `ruff`, not `uv run --project tools`. The latter re-syncs the bench env (internal dev note; reported gate.py:217).
 
 ## 7. Questions for the maintainer

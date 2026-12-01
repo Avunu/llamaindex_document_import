@@ -8,7 +8,7 @@ frappe.ui.form.on("Llama Document Log", {
 		}
 		frm.add_custom_button(__("Retry Ingestion"), () => {
 			frappe.call({
-				method: "llamaindex_integration.api.retry_document_log",
+				method: "llamaindex_document_import.api.retry_document_log",
 				args: { log_name: frm.doc.name },
 				freeze: true,
 				callback() {

@@ -9,8 +9,8 @@ from frappe.model import table_fields
 from frappe.model.document import Document
 from llamaindex_edi.values import KEY_FIELDTYPES, RECONCILIATION_FIELDTYPES, parse_duplicate_key_fields
 
-from llamaindex_integration.services import schema_builder
-from llamaindex_integration.services.document_creator import parse_default_values
+from llamaindex_document_import.services import schema_builder
+from llamaindex_document_import.services.document_creator import parse_default_values
 
 
 class LlamaDocTypeRule(Document):

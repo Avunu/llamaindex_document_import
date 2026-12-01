@@ -27,7 +27,7 @@ from llamaindex_edi.values import (
 	parse_total,
 )
 
-from llamaindex_integration.services.entity_resolver import Resolution
+from llamaindex_document_import.services.entity_resolver import Resolution
 
 TOTALS_TOLERANCE = 0.01
 MISSING_TOTAL_NOTE = "No reconciliation total was extracted, so the totals were not reconciled."

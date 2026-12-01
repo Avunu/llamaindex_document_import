@@ -11,9 +11,9 @@ from unittest.mock import patch
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from llamaindex_integration.api import retry_document_log
+from llamaindex_document_import.api import retry_document_log
 
-ENQUEUE = "llamaindex_integration.tasks.enqueue_processing"
+ENQUEUE = "llamaindex_document_import.tasks.enqueue_processing"
 LOG = "Llama Document Log"
 NON_RETRYABLE_STATUSES = (
 	"Queued",

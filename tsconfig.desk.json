@@ -5,16 +5,16 @@
 		"composite": true
 	},
 	"include": [
-		"llamaindex_integration/**/*.js",
+		"llamaindex_document_import/**/*.js",
 		"types/doctypes.d.ts",
-		"types/llamaindex_integration.augment.d.ts"
+		"types/llamaindex_document_import.augment.d.ts"
 	],
 	"exclude": [
 		"node_modules",
 		"**/*.bundle.js",
 		"**/public/dist/**",
-		"llamaindex_integration/www/**",
+		"llamaindex_document_import/www/**",
 		"**/web_form/**",
-		"llamaindex_integration/templates/**"
+		"llamaindex_document_import/templates/**"
 	]
 }

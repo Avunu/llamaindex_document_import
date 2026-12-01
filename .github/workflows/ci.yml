@@ -23,7 +23,7 @@ jobs:
       pull-requests: read
     uses: Avunu/frappe-nix/.github/workflows/app-lint.yml@36694404ea8306c0966aeddc7bb838d420ef8008 # v2.10.0
     with:
-      app: llamaindex_integration
+      app: llamaindex_document_import
       integration-branch: develop
       runs-on: '["self-hosted","nixos"]'
     secrets:
@@ -35,7 +35,7 @@ jobs:
       pull-requests: read
     uses: Avunu/frappe-nix/.github/workflows/app-typecheck.yml@36694404ea8306c0966aeddc7bb838d420ef8008 # v2.10.0
     with:
-      app: llamaindex_integration
+      app: llamaindex_document_import
       integration-branch: develop
       runs-on: '["self-hosted","nixos"]'
     secrets:
@@ -47,7 +47,7 @@ jobs:
       pull-requests: write
     uses: Avunu/frappe-nix/.github/workflows/app-test.yml@36694404ea8306c0966aeddc7bb838d420ef8008 # v2.10.0
     with:
-      app: llamaindex_integration
+      app: llamaindex_document_import
       integration-branch: develop
       runs-on: '["self-hosted","nixos"]'
       nix-cache: ${{ vars.FRAPPE_NIX_CACHE || '' }}
@@ -63,7 +63,7 @@ jobs:
       pull-requests: read
     uses: Avunu/frappe-nix/.github/workflows/app-marketplace.yml@36694404ea8306c0966aeddc7bb838d420ef8008 # v2.10.0
     with:
-      app: llamaindex_integration
+      app: llamaindex_document_import
       integration-branch: develop
       runs-on: '["self-hosted","nixos"]'
     secrets:

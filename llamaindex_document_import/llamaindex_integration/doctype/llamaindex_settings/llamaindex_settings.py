@@ -19,10 +19,10 @@ class LlamaIndexSettings(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
-		from llamaindex_integration.llamaindex_integration.doctype.llama_doctype_rule.llama_doctype_rule import (
+		from llamaindex_document_import.llamaindex_integration.doctype.llama_doctype_rule.llama_doctype_rule import (
 			LlamaDocTypeRule,
 		)
-		from llamaindex_integration.llamaindex_integration.doctype.llama_entity_match.llama_entity_match import (
+		from llamaindex_document_import.llamaindex_integration.doctype.llama_entity_match.llama_entity_match import (
 			LlamaEntityMatch,
 		)
 

@@ -12,11 +12,11 @@ from typing import Any, cast
 import frappe
 from llamaindex_edi.files import is_candidate_file
 
-from llamaindex_integration import tasks
-from llamaindex_integration.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
+from llamaindex_document_import import tasks
+from llamaindex_document_import.llamaindex_integration.doctype.llama_document_log.llama_document_log import (
 	LlamaDocumentLog,
 )
-from llamaindex_integration.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
+from llamaindex_document_import.llamaindex_integration.doctype.llamaindex_settings.llamaindex_settings import (
 	get_settings,
 )
 

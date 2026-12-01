@@ -5,8 +5,8 @@ requires-python = "==3.14.*"
 [manifest]
 members = [
     "frappe",
-    "llamaindex-integration",
-    "llamaindex-integration-bench",
+    "llamaindex-document-import",
+    "llamaindex-document-import-bench",
 ]
 overrides = [
     { name = "click", specifier = "~=8.3.1" },
@@ -1779,17 +1779,8 @@ wheels = [
 ]
 
 [[package]]
-name = "llamaindex-edi"
-version = "0.4.0"
-source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.0#eea94d3bf345e958f74b20d6b45b93c376c50671" }
-dependencies = [
-    { name = "llama-cloud" },
-    { name = "rapidfuzz" },
-]
-
-[[package]]
-name = "llamaindex-integration"
-source = { editable = "apps/llamaindex_integration" }
+name = "llamaindex-document-import"
+source = { editable = "apps/llamaindex_document_import" }
 dependencies = [
     { name = "llamaindex-edi" },
 ]
@@ -1798,7 +1789,7 @@ dependencies = [
 requires-dist = [{ name = "llamaindex-edi", git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.0" }]
 
 [[package]]
-name = "llamaindex-integration-bench"
+name = "llamaindex-document-import-bench"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
@@ -1846,6 +1837,15 @@ dev = [
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "responses" },
     { name = "unittest-xml-reporting", specifier = ">=3.2" },
+]
+
+[[package]]
+name = "llamaindex-edi"
+version = "0.4.0"
+source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.0#eea94d3bf345e958f74b20d6b45b93c376c50671" }
+dependencies = [
+    { name = "llama-cloud" },
+    { name = "rapidfuzz" },
 ]
 
 [[package]]

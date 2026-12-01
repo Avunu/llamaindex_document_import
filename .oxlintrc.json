@@ -28,7 +28,7 @@
 		"unicorn/no-array-sort": "off"
 	},
 	"ignorePatterns": [
-		"llamaindex_integration/public/dist/**",
+		"llamaindex_document_import/public/dist/**",
 		".frappe-nix/**",
 		".dev-dist/**",
 		"nix/**",
@@ -49,8 +49,8 @@
 		},
 		{
 			"files": [
-				"llamaindex_integration/public/js/*.bundle.ts",
-				"llamaindex_integration/public/js/*.bundle.js"
+				"llamaindex_document_import/public/js/*.bundle.ts",
+				"llamaindex_document_import/public/js/*.bundle.js"
 			],
 			"rules": {
 				"import/no-unassigned-import": "off"
@@ -58,7 +58,7 @@
 		},
 		{
 			"files": [
-				"llamaindex_integration/llamaindex_integration/doctype/llama_document_log/llama_document_log.js"
+				"llamaindex_document_import/llamaindex_integration/doctype/llama_document_log/llama_document_log.js"
 			],
 			"globals": {
 				"$": "readonly",
