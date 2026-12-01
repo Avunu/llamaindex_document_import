@@ -141,7 +141,8 @@ class TestEntityResolver(IntegrationTestCase):
 		extracted = {"allocated_to": "Unknown Login Zz", "login_name": PERSON_USERNAME}
 		res = resolve_entities("ToDo", extracted, rules)
 		self.assertEqual(res.values.get("allocated_to"), self.person)
-		self.assertTrue(res.needs_review)
+		# An exact identifier match is trusted: noted, not flagged.
+		self.assertFalse(res.needs_review)
 		self.assertTrue(any("matched by username" in note for note in res.notes))
 
 	def test_identifier_disagreeing_with_the_name_is_flagged_and_name_is_kept(self):
@@ -528,4 +529,6 @@ class TestMatchKeys(IntegrationTestCase):
 			where="Alternate Note",
 		)
 		self.assertEqual(name, self.note.name)
-		self.assertTrue(res.needs_review)
+		# An exact identifier match is trusted: noted, not flagged.
+		self.assertFalse(res.needs_review)
+		self.assertTrue(res.notes)

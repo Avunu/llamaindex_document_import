@@ -10,7 +10,7 @@ dynamic = ["version"]
 dependencies = [
 	# Avunu/llamaindex-edi: the LlamaCloud client and the import's rules shared with the
 	# Odoo addon. It brings llama-cloud and rapidfuzz.
-	"llamaindex-edi>=0.3,<0.4",
+	"llamaindex-edi>=0.4,<0.5",
 ]
 
 [build-system]
@@ -26,7 +26,7 @@ frappe = ">=16.0.0,<17.0.0"
 
 # llamaindex-edi from a release tag until it is on PyPI.
 [tool.uv.sources]
-llamaindex-edi = { git = "https://github.com/Avunu/llamaindex-edi", tag = "v0.3.0" }
+llamaindex-edi = { git = "https://github.com/Avunu/llamaindex-edi", tag = "v0.4.0" }
 
 [tool.ruff]
 line-length = 110
