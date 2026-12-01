@@ -7,6 +7,10 @@ Ingest documents from a monitored email account into ERPNext. An attachment that
 
 The design is in [docs/build-plan.md](docs/build-plan.md). The app was named `llamaindex_integration` until December 2026; its doctypes keep their module, _LlamaIndex Integration_, so no record moved.
 
+## Versions
+
+The major version is the Frappe major the app supports: 16.x.y runs on Frappe 16. release-please sets it from the commits on `develop`, and each release moves the `version-16` branch.
+
 ## Setup
 
 1. Install the app on a site: `bench --site <site> install-app llamaindex_document_import`.
