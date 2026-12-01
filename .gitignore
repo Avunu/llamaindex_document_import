@@ -25,8 +25,6 @@ node_modules
 # nix / direnv / devenv
 /.devenv/
 /.direnv/
-# the dev shell's link to its Python environment
-/.venv
 /result
 
 # The Nix-built dev virtualenv is symlinked into the bench, not here, but a
@@ -46,3 +44,7 @@ env
 __pycache__/
 /result-*
 # <<< frappe-nix <<<
+
+# The dev shell's link to its Python environment. Ignored here, not only in the
+# git directory's exclude file, which tools cannot find when the app is a submodule.
+/.venv
