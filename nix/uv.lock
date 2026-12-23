@@ -1786,7 +1786,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "llamaindex-edi", git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.0" }]
+requires-dist = [{ name = "llamaindex-edi", git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.2" }]
 
 [[package]]
 name = "llamaindex-document-import-bench"
@@ -1841,8 +1841,8 @@ dev = [
 
 [[package]]
 name = "llamaindex-edi"
-version = "0.4.0"
-source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.0#eea94d3bf345e958f74b20d6b45b93c376c50671" }
+version = "0.4.2"
+source = { git = "https://github.com/Avunu/llamaindex-edi?tag=v0.4.2#a9313cec3156cf396d9434baecafa9a69b064f44" }
 dependencies = [
     { name = "llama-cloud" },
     { name = "rapidfuzz" },
